@@ -1,6 +1,8 @@
-# SIGINT
+# SDRTAK
 
 ATAK + SDR for signal detection, triangulation, and real-time situational awareness.
+
+> SDRTAK is a fork of [arall/sigint](https://github.com/arall/sigint), created by Gerard Arall, who wrote the system this is built on. What this version changes is listed in [CHANGES.md](CHANGES.md).
 
 ![Web Dashboard](docs/images/web-ui.png)
 
