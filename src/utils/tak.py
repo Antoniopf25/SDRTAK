@@ -369,7 +369,7 @@ class TrailTracker:
         elif sig == "tpms":
             return meta.get("sensor_id")
         elif sig == "RemoteID":
-            return meta.get("serial_number")
+            return meta.get("drone_id") or detection.channel
         elif sig == "keyfob":
             return meta.get("data_hex")
         elif sig in ("ADS-B", "adsb"):

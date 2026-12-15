@@ -404,8 +404,8 @@ def _load_voice(detections):
 def _load_drones(detections):
     """Group drone detections into one row per unique drone.
 
-    Key by serial number (RemoteID) where available, otherwise by
-    device_id or frequency for DroneCtrl / DroneVideo. Aggregate
+    Key by drone ID (RemoteID), or by frequency for DroneCtrl / DroneVideo.
+    device_id is the receiver, so it can't tell drones apart. Aggregate
     the latest position, altitude, speed, and operator GPS.
     """
     drones = {}
@@ -416,9 +416,9 @@ def _load_drones(detections):
             continue
         meta = d.get("meta") or {}
         if sig == "RemoteID":
-            key = meta.get("serial_number") or d["device_id"] or f"rid:{d['channel']}"
+            key = meta.get("drone_id") or f"rid:{d['channel']}"
         elif sig == "RemoteID-operator":
-            key = (meta.get("serial_number") or d["device_id"] or "") + ":op"
+            key = (meta.get("drone_id") or d["channel"]) + ":op"
         elif sig == "DroneCtrl":
             key = f"ctrl:{meta.get('protocol','')}:{d['frequency_mhz']:.3f}"
         elif sig == "DroneVideo":
@@ -430,7 +430,7 @@ def _load_drones(detections):
             rec = {
                 "key": key,
                 "signal_type": sig,
-                "serial": meta.get("serial_number", ""),
+                "serial": meta.get("drone_id", ""),
                 "ua_type": meta.get("ua_type", ""),
                 "operator_id": meta.get("operator_id", ""),
                 "protocol": meta.get("protocol", ""),
@@ -452,29 +452,17 @@ def _load_drones(detections):
         if d["timestamp"] < rec["first_seen"]:
             rec["first_seen"] = d["timestamp"]
         if sig == "RemoteID":
-            if meta.get("latitude") is not None:
-                try:
-                    rec["last_lat"] = float(meta["latitude"])
-                    rec["last_lon"] = float(meta["longitude"])
-                except (ValueError, TypeError):
-                    pass
-            if meta.get("altitude") is not None:
-                try:
-                    rec["altitude_m"] = float(meta["altitude"])
-                except (ValueError, TypeError):
-                    pass
-            if meta.get("speed") is not None:
-                try:
-                    rec["speed_ms"] = float(meta["speed"])
-                except (ValueError, TypeError):
-                    pass
+            if d["latitude"] is not None and d["longitude"] is not None:
+                rec["last_lat"] = d["latitude"]
+                rec["last_lon"] = d["longitude"]
+            if meta.get("geodetic_alt_m") is not None:
+                rec["altitude_m"] = meta["geodetic_alt_m"]
+            if meta.get("speed_ms") is not None:
+                rec["speed_ms"] = meta["speed_ms"]
         elif sig == "RemoteID-operator":
-            if meta.get("latitude") is not None:
-                try:
-                    rec["op_lat"] = float(meta["latitude"])
-                    rec["op_lon"] = float(meta["longitude"])
-                except (ValueError, TypeError):
-                    pass
+            if d["latitude"] is not None and d["longitude"] is not None:
+                rec["op_lat"] = d["latitude"]
+                rec["op_lon"] = d["longitude"]
     out = list(drones.values())
     out.sort(key=lambda r: r["last_seen"], reverse=True)
     return out

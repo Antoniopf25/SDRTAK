@@ -25,6 +25,7 @@ Run:
 
 import json
 import os
+import struct
 import sys
 import tempfile
 
@@ -120,13 +121,15 @@ def test_load_drones_by_serial():
 
     dets = [
         _det("RemoteID", timestamp="2026-04-11T12:00:00",
-             meta={"serial_number": "ABC123", "latitude": 41.4, "longitude": 2.1,
-                   "altitude": 50.0, "speed": 10.0, "ua_type": "Quadcopter"}),
+             latitude=41.4, longitude=2.1,
+             meta={"drone_id": "ABC123", "geodetic_alt_m": 50.0,
+                   "speed_ms": 10.0, "ua_type": "Helicopter/Multirotor"}),
         _det("RemoteID", timestamp="2026-04-11T12:00:10",
-             meta={"serial_number": "ABC123", "latitude": 41.41, "longitude": 2.11,
-                   "altitude": 60.0, "speed": 12.0, "ua_type": "Quadcopter"}),
+             latitude=41.41, longitude=2.11,
+             meta={"drone_id": "ABC123", "geodetic_alt_m": 60.0,
+                   "speed_ms": 12.0, "ua_type": "Helicopter/Multirotor"}),
         _det("RemoteID-operator", timestamp="2026-04-11T12:00:05",
-             meta={"serial_number": "ABC123", "latitude": 41.399, "longitude": 2.099}),
+             latitude=41.399, longitude=2.099, meta={"drone_id": "ABC123"}),
         _det("DroneCtrl", frequency_mhz=868.3,
              meta={"protocol": "ELRS"}),
     ]
@@ -151,6 +154,57 @@ def test_load_drones_by_serial():
     ctrl_rows = [r for r in rows if r["signal_type"] == "DroneCtrl"]
     assert len(ctrl_rows) == 1
     assert ctrl_rows[0]["protocol"] == "ELRS"
+
+
+def test_drones_seen_by_one_receiver_stay_apart():
+    from web.loaders import _load_drones
+
+    # device_id is the receiver, the same for every drone it hears
+    dets = []
+    for n, drone in enumerate(("AAA", "BBB")):
+        dets.append(_det("RemoteID", channel=drone, device_id="wifi-0",
+                         latitude=41.0 + n, longitude=2.0,
+                         meta={"drone_id": drone}))
+        dets.append(_det("RemoteID-operator", channel=f"{drone}-op",
+                         device_id="wifi-0", latitude=42.0 + n, longitude=2.0,
+                         meta={"drone_id": drone}))
+    rows = {r["key"]: r for r in _load_drones(dets)}
+    assert sorted(rows) == ["AAA", "AAA:op", "BBB", "BBB:op"]
+    assert rows["BBB"]["last_lat"] == 42.0
+    assert rows["AAA:op"]["op_lat"] == 42.0
+
+
+def test_drone_row_from_a_decoded_frame():
+    """The loader reads the fields the RemoteID parser really writes."""
+    from parsers.ble.remote_id import DroneRegistry
+    from parsers.wifi.remote_id import WiFiRemoteIDParser
+    from utils.tak import TrailTracker
+    from web.loaders import _load_drones
+
+    class Log:
+        rows = []
+
+        def log(self, detection):
+            self.rows.append(detection)
+
+    basic_id = bytes([0x00, 0x12]) + b"TESTDRONE1".ljust(23, b"\0")
+    location = struct.pack("<BBBBbiiHHHBBHBB", 0x10, 0x20, 90, 40, 0,
+                           404000000, -37000000, 3400, 3400, 3400, 0, 0, 0, 0, 0)
+    parser = WiFiRemoteIDParser(Log(), drone_registry=DroneRegistry())
+    parser._trust = None  # the spoofing checks need a real packet
+    parser._extract_odid = lambda packet: (
+        bytes([0, 0xF0, 25, 2]) + basic_id + location, "aa:bb:cc:dd:ee:ff", -50)
+    parser.handle_frame((None, 6))
+
+    det = Log.rows[0]
+    row = _load_drones([_det("RemoteID", channel=det.channel,
+                             latitude=det.latitude, longitude=det.longitude,
+                             meta=json.loads(det.metadata))])[0]
+    assert row["serial"] == "TESTDRONE1"
+    assert abs(row["last_lat"] - 40.4) < 1e-6
+    assert row["altitude_m"] == 700.0
+    assert row["speed_ms"] == 10.0
+    assert TrailTracker()._device_uid(det) == "TESTDRONE1"
 
 
 def test_load_aircraft_by_icao():
@@ -416,6 +470,8 @@ def run_tests():
         ("All category loaders empty",      test_all_category_loaders_handle_empty),
         ("Voice loader",                    test_load_voice),
         ("Drones grouped by serial",        test_load_drones_by_serial),
+        ("Drones seen by one receiver", test_drones_seen_by_one_receiver_stay_apart),
+        ("Drone row from a decoded frame", test_drone_row_from_a_decoded_frame),
         ("Aircraft grouped by ICAO",        test_load_aircraft_by_icao),
         ("Vessels grouped by MMSI",         test_load_vessels_by_mmsi),
         ("TPMS grouped by sensor_id",       test_load_tpms_groups_by_sensor_id),

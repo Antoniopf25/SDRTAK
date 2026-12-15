@@ -37,7 +37,7 @@ UID_EXTRACTORS = {
     "ADS-B":       lambda r, m: m.get("icao") or r.get("channel", ""),
     "keyfob":      lambda r, m: m.get("data_hex", ""),
     "tpms":        lambda r, m: m.get("sensor_id", ""),
-    "RemoteID":    lambda r, m: m.get("serial_number", ""),
+    "RemoteID":    lambda r, m: m.get("drone_id") or r.get("channel", ""),
     "lora":        lambda r, m: f'{float(r.get("frequency_hz", 0)):.0f}',
     "ISM":         lambda r, m: m.get("model", "") or m.get("id", ""),
 }

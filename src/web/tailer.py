@@ -308,7 +308,7 @@ def _extract_detail(sig, channel, meta):
         dur = meta.get("duration_s", "")
         return f"{channel} {dur}s" if dur else channel
     elif sig == "RemoteID":
-        return meta.get("serial_number", "") or meta.get("ua_type", "")
+        return meta.get("drone_id", "") or meta.get("ua_type", "")
     elif sig == "DroneCtrl":
         return meta.get("drone_type", "")
     return ""

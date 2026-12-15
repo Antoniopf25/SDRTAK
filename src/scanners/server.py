@@ -243,7 +243,7 @@ def _extract_details(detection):
         dur = meta.get("duration_s", "")
         return f"{ch} {dur}s" if dur else ch
     elif sig == "RemoteID":
-        return meta.get("serial_number", "") or meta.get("ua_type", "")
+        return meta.get("drone_id", "") or meta.get("ua_type", "")
     elif sig == "DroneCtrl":
         return meta.get("drone_type", "")
     return ""
