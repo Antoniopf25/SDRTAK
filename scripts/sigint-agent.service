@@ -1,0 +1,17 @@
+[Unit]
+Description=SIGINT Meshtastic C2 Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=@PROJECT_DIR@
+ExecStart=@PROJECT_DIR@/venv/bin/python3 @PROJECT_DIR@/src/sdr.py agent --config configs/agent.json
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

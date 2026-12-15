@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDR Server</title>
+<link rel="stylesheet" href="/static/leaflet.css">
+<link rel="stylesheet" href="/static/style.css">
+<script>if(new URLSearchParams(location.search).has('kiosk'))document.documentElement.classList.add('kiosk');</script>
+</head>
+<body>
+<!-- Header -->
+<div class="header" id="header">
+  <h1>SDR SERVER</h1>
+  <div><span class="label">Time </span><span class="value" id="h-time">-</span></div>
+  <div><span class="label">Up </span><span class="value" id="h-uptime">-</span></div>
+  <div><span class="label">Detections </span><span class="value highlight" id="h-count">0</span></div>
+  <div><span class="label">GPS </span><span class="value" id="h-gps">no fix</span></div>
+  <div><span class="label">DB </span><span class="value" id="h-db" style="color:#888">-</span></div>
+  <div>
+    <span class="label">Session </span>
+    <select id="session-select" title="Browse a historical detection DB. Only category tabs (Voice/Drones/Aircraft/Vessels/Vehicles/Cellular/Other) honor the selection; Live, Log, and Timeline always show the active session.">
+      <option value="">LIVE</option>
+    </select>
+    <span class="value" id="session-status" style="color:#4caf50;margin-left:4px">LIVE</span>
+  </div>
+  <div>
+    <span class="label">Age </span>
+    <select id="global-age-limit" title="Restrict the Map and category tabs to detections newer than the chosen window. Ignored when browsing a historical session.">
+      <option value="0.083">Last 5 min</option>
+      <option value="0.25">Last 15 min</option>
+      <option value="1">Last 1 h</option>
+      <option value="6" selected>Last 6 h</option>
+      <option value="24">Last 24 h</option>
+      <option value="">All time</option>
+    </select>
+  </div>
+</div>
+
+<!-- System stats bar -->
+<div class="header" style="font-size:12px; gap: 8px 20px; padding: 8px 16px;">
+  <div><span class="label">CPU </span><span class="value" id="s-cpu">-</span></div>
+  <div><span class="label">Temp </span><span class="value" id="s-temp">-</span></div>
+  <div><span class="label">Mem </span><span class="value" id="s-mem">-</span></div>
+  <div><span class="label">Disk </span><span class="value" id="s-disk">-</span></div>
+  <div><span class="label">Power </span><span class="value" id="s-power">-</span></div>
+</div>
+
+<!-- Tabs -->
+<div class="tabs">
+  <button class="tab-btn active" data-tab="live">Live</button>
+  <button class="tab-btn" data-tab="map">Map</button>
+  <button class="tab-btn" data-tab="signals">Signals</button>
+  <button class="tab-btn" data-tab="devices">Devices</button>
+  <button class="tab-btn" data-tab="correlations">Correlations</button>
+  <button class="tab-btn" data-tab="log">Log</button>
+  <button class="tab-btn" data-tab="config">Config</button>
+  <button class="tab-btn" data-tab="agents">Agents</button>
+  <button class="tab-btn" data-tab="timeline">Timeline</button>
+</div>
+
+<!-- Tab: Live -->
+<div id="tab-live" class="tab-content active">
+  <div class="section">
+    <div class="section-title">Categories</div>
+    <div class="tab-desc">Overview of all detected signal categories with counts, unique emitters, and last-seen timestamps.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="categories" data-key="label">Category</th>
+        <th class="sortable num" data-tbl="categories" data-key="count">Count</th>
+        <th class="sortable num" data-tbl="categories" data-key="uniques">Unique</th>
+        <th class="sortable" data-tbl="categories" data-key="last_seen">Last</th>
+        <th>Signal Types</th>
+      </tr></thead>
+      <tbody id="categories">
+        <tr><td colspan="5" class="empty">waiting for detections...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Recent</div>
+    <div class="section-body" id="recent"><div class="empty">...</div></div>
+  </div>
+</div>
+
+<!-- Tab: Map -->
+<div id="tab-map" class="tab-content">
+  <div class="section">
+    <div class="section-title">
+      <span>Situational Awareness Map</span>
+      <div class="filter-bar" id="map-filters">
+        <label><input type="checkbox" id="map-show-aircraft" checked> <span style="color:#2196f3">Aircraft</span></label>
+        <label><input type="checkbox" id="map-show-vessels" checked> <span style="color:#4caf50">Vessels</span></label>
+        <label><input type="checkbox" id="map-show-drones" checked> <span style="color:#f44336">Drones</span></label>
+        <label><input type="checkbox" id="map-show-operators" checked> <span style="color:#ff9800">Operators</span></label>
+        <label><input type="checkbox" id="map-show-meshtastic" checked> <span style="color:#ab47bc">Mesh</span></label>
+        <label><input type="checkbox" id="map-show-triangulations" checked> <span style="color:#e91e63">Triangulations</span></label>
+        <button onclick="loadMap()">Refresh</button>
+        <button onclick="mapFitAll()">Fit All</button>
+      </div>
+    </div>
+    <div class="tab-desc">GPS positions of aircraft (ADS-B), vessels (AIS), drones (RemoteID), Meshtastic mesh nodes, and drone operators on a live map. The right panel lists detection sources (server + agents); each has a checkbox to toggle its node + receive-rings.</div>
+    <div style="display: flex; gap: 12px; align-items: flex-start;">
+      <div style="flex: 1; min-width: 0;">
+        <div id="map" style="height: 600px; background: #0a1020;"></div>
+      </div>
+      <div style="width: 240px; display: flex; flex-direction: column; gap: 12px;">
+        <div id="map-sources" style="max-height: 360px; overflow-y: auto; background: #0e1420; border: 1px solid #1d2533; border-radius: 4px; padding: 8px; font-size: 12px;">
+          <div style="font-weight: 600; padding: 4px 4px 8px; border-bottom: 1px solid #1d2533; margin-bottom: 8px;">Sources</div>
+          <div id="map-sources-body" style="color: #888">loading…</div>
+        </div>
+        <div id="map-triangulations" style="max-height: 240px; overflow-y: auto; background: #0e1420; border: 1px solid #1d2533; border-radius: 4px; padding: 8px; font-size: 12px;">
+          <div style="font-weight: 600; padding: 4px 4px 8px; border-bottom: 1px solid #1d2533; margin-bottom: 8px;">Triangulations</div>
+          <div id="map-triangulations-body" style="color: #888">loading…</div>
+        </div>
+        <div id="map-calibration" style="background: #0e1420; border: 1px solid #1d2533; border-radius: 4px; padding: 8px; font-size: 12px;">
+          <div style="font-weight: 600; padding: 4px 4px 8px; border-bottom: 1px solid #1d2533; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
+            <span>Calibration</span>
+            <button id="cal-run-btn" onclick="runCalibration()" style="font-size: 11px; padding: 2px 8px;">Run</button>
+          </div>
+          <div id="map-calibration-status" style="color: #888; margin-bottom: 6px; font-size: 11px;">idle</div>
+          <div id="map-calibration-body" style="color: #ccc">no offsets yet</div>
+        </div>
+      </div>
+    </div>
+    <div id="map-summary" style="padding: 8px 16px; font-size: 12px; color: #888">
+      loading map...
+    </div>
+  </div>
+</div>
+
+<!-- Tab: Signals (groups Voice / Drones / Aircraft / Vessels / Keyfobs / TPMS / Cellular / ISM / LoRa / Pagers) -->
+<div id="tab-signals" class="tab-content">
+  <div class="tabs" style="margin-bottom:8px">
+    <button class="sig-subtab-btn active" data-sub="voice">Voice</button>
+    <button class="sig-subtab-btn" data-sub="drones">Drones</button>
+    <button class="sig-subtab-btn" data-sub="aircraft">Aircraft</button>
+    <button class="sig-subtab-btn" data-sub="vessels">Vessels</button>
+    <button class="sig-subtab-btn" data-sub="keyfobs">Keyfobs</button>
+    <button class="sig-subtab-btn" data-sub="tpms">TPMS</button>
+    <button class="sig-subtab-btn" data-sub="cellular">Cellular</button>
+    <button class="sig-subtab-btn" data-sub="ism">ISM</button>
+    <button class="sig-subtab-btn" data-sub="lora">LoRa</button>
+    <button class="sig-subtab-btn" data-sub="meshtastic">Meshtastic</button>
+    <button class="sig-subtab-btn" data-sub="pagers">Pagers</button>
+    <button class="sig-subtab-btn" data-sub="jamming">Jamming</button>
+    <button class="sig-subtab-btn" data-sub="rogue">Rogue</button>
+  </div>
+
+<!-- Sub-pane: Voice -->
+<div class="sig-subpane" data-sub="voice">
+  <div class="section">
+    <div class="section-title">
+      <span>Voice Transmissions</span>
+      <div class="filter-bar">
+        <select id="voice-filter-type"><option value="">All Types</option></select>
+        <select id="voice-filter-ch"><option value="">All Channels</option></select>
+        <label style="font-size:11px;color:#888;display:flex;align-items:center;gap:4px;text-transform:none;letter-spacing:0">
+          <input type="checkbox" id="voice-filter-audio"> Audio only
+        </label>
+        <label style="font-size:11px;color:#888;display:flex;align-items:center;gap:4px;text-transform:none;letter-spacing:0">
+          <input type="checkbox" id="voice-filter-transcript"> With transcript
+        </label>
+        <button onclick="loadCategory('voice')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Analog FM voice on PMR446, FRS, Marine VHF, and amateur bands. Includes optional speech-to-text transcripts.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="voice-body" data-key="timestamp">Time</th>
+        <th class="sortable" data-tbl="voice-body" data-key="signal_type">Type</th>
+        <th class="sortable" data-tbl="voice-body" data-key="channel">Channel</th>
+        <th class="sortable num" data-tbl="voice-body" data-key="frequency_mhz">Freq (MHz)</th>
+        <th class="sortable num" data-tbl="voice-body" data-key="duration_s">Dur</th>
+        <th class="sortable num" data-tbl="voice-body" data-key="snr_db">SNR</th>
+        <th class="sortable" data-tbl="voice-body" data-key="transcript">Transcript</th>
+        <th></th>
+      </tr></thead>
+      <tbody id="voice-body">
+        <tr><td colspan="8" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="voice-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: Drones -->
+<div class="sig-subpane" data-sub="drones" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>Drones</span>
+      <div class="filter-bar">
+        <select id="drones-filter-type"><option value="">All Types</option></select>
+        <button onclick="loadCategory('drones')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Drones broadcasting Open Drone ID (ASTM F3411) via BLE or WiFi, plus FPV control links (ELRS/Crossfire) and video downlinks.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="drones-body" data-key="signal_type">Type</th>
+        <th class="sortable" data-tbl="drones-body" data-key="serial">Serial / ID</th>
+        <th class="sortable" data-tbl="drones-body" data-key="ua_type">UA Type</th>
+        <th class="sortable" data-tbl="drones-body" data-key="protocol">Protocol</th>
+        <th class="sortable" data-tbl="drones-body" data-key="last_lat">Position</th>
+        <th class="sortable num" data-tbl="drones-body" data-key="altitude_m">Alt</th>
+        <th class="sortable num" data-tbl="drones-body" data-key="speed_ms">Speed</th>
+        <th class="sortable" data-tbl="drones-body" data-key="op_lat">Operator</th>
+        <th class="sortable" data-tbl="drones-body" data-key="last_seen">Last Seen</th>
+      </tr></thead>
+      <tbody id="drones-body">
+        <tr><td colspan="9" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="drones-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+
+  <!-- FPV Analog Video Feed -->
+  <div class="section" id="fpv-section" style="display:none">
+    <div class="section-title">
+      <span>FPV Video Feed</span>
+      <div class="filter-bar">
+        <span id="fpv-info" style="font-size:11px;color:#888;text-transform:none;letter-spacing:0"></span>
+        <button onclick="fpvToggleStream()">Stream</button>
+      </div>
+    </div>
+    <div class="tab-desc">Live intercepted analog video from FPV drone (PAL/NTSC FM demodulation).</div>
+    <div style="padding:8px 16px;text-align:center">
+      <img id="fpv-frame" style="max-width:100%;border:1px solid #0f3460;background:#000;display:none" alt="FPV Video">
+      <div id="fpv-empty" class="empty">No FPV video signal detected. Start the FPV analog scanner to capture drone video feeds.</div>
+    </div>
+  </div>
+</div>
+
+<!-- Sub-pane: Aircraft -->
+<div class="sig-subpane" data-sub="aircraft" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>Aircraft (ADS-B)</span>
+      <div class="filter-bar">
+        <button onclick="loadCategory('aircraft')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Aircraft broadcasting ADS-B position reports on 1090 MHz. Shows ICAO address, callsign, type, altitude, speed, heading, vertical rate, and squawk.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="aircraft-body" data-key="icao">ICAO</th>
+        <th class="sortable" data-tbl="aircraft-body" data-key="callsign">Callsign</th>
+        <th class="sortable" data-tbl="aircraft-body" data-key="category">Type</th>
+        <th class="sortable num" data-tbl="aircraft-body" data-key="altitude_ft">Altitude</th>
+        <th class="sortable num" data-tbl="aircraft-body" data-key="speed_kt">Speed</th>
+        <th class="sortable num" data-tbl="aircraft-body" data-key="heading">Heading</th>
+        <th class="sortable num" data-tbl="aircraft-body" data-key="vertical_rate">V/Rate</th>
+        <th class="sortable" data-tbl="aircraft-body" data-key="squawk">Squawk</th>
+        <th class="sortable" data-tbl="aircraft-body" data-key="latitude">Position</th>
+        <th class="sortable num" data-tbl="aircraft-body" data-key="count">Msgs</th>
+        <th class="sortable" data-tbl="aircraft-body" data-key="last_seen">Last Seen</th>
+      </tr></thead>
+      <tbody id="aircraft-body">
+        <tr><td colspan="11" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="aircraft-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: Vessels -->
+<div class="sig-subpane" data-sub="vessels" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>Vessels (AIS)</span>
+      <div class="filter-bar">
+        <button onclick="loadCategory('vessels')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Marine vessels broadcasting AIS position reports on VHF channels 87B/88B (162 MHz). Shows MMSI, name, type, callsign, destination, navigation status, speed, course, and heading.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="vessels-body" data-key="mmsi">MMSI</th>
+        <th class="sortable" data-tbl="vessels-body" data-key="name">Name</th>
+        <th class="sortable" data-tbl="vessels-body" data-key="callsign">Callsign</th>
+        <th class="sortable" data-tbl="vessels-body" data-key="ship_type">Type</th>
+        <th class="sortable" data-tbl="vessels-body" data-key="nav_status">Status</th>
+        <th class="sortable" data-tbl="vessels-body" data-key="destination">Destination</th>
+        <th class="sortable num" data-tbl="vessels-body" data-key="speed_kn">Speed</th>
+        <th class="sortable num" data-tbl="vessels-body" data-key="course">Course</th>
+        <th class="sortable num" data-tbl="vessels-body" data-key="heading">Heading</th>
+        <th class="sortable num" data-tbl="vessels-body" data-key="draught">Draught</th>
+        <th class="sortable" data-tbl="vessels-body" data-key="latitude">Position</th>
+        <th class="sortable num" data-tbl="vessels-body" data-key="count">Msgs</th>
+        <th class="sortable" data-tbl="vessels-body" data-key="last_seen">Last Seen</th>
+      </tr></thead>
+      <tbody id="vessels-body">
+        <tr><td colspan="13" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="vessels-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: Keyfobs -->
+<div class="sig-subpane" data-sub="keyfobs" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>Keyfobs</span>
+      <div class="filter-bar">
+        <button onclick="loadCategory('keyfobs')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Car keyfob and gate remote transmissions on 433/315 MHz. OOK and FSK modulation with rolling or fixed codes.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="keyfobs-body" data-key="id">ID</th>
+        <th class="sortable" data-tbl="keyfobs-body" data-key="protocol">Protocol</th>
+        <th class="sortable num" data-tbl="keyfobs-body" data-key="frequency_mhz">Freq</th>
+        <th class="sortable num" data-tbl="keyfobs-body" data-key="snr_db">SNR</th>
+        <th class="sortable num" data-tbl="keyfobs-body" data-key="count">Count</th>
+        <th class="sortable" data-tbl="keyfobs-body" data-key="last_seen">Last Seen</th>
+      </tr></thead>
+      <tbody id="keyfobs-body">
+        <tr><td colspan="6" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="keyfobs-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: TPMS -->
+<div class="sig-subpane" data-sub="tpms" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>TPMS</span>
+      <div class="filter-bar">
+        <button onclick="loadCategory('tpms')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Tire pressure monitoring sensors on 433/315 MHz. Each sensor has a unique ID that is trackable across sightings.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="tpms-body" data-key="id">Sensor ID</th>
+        <th class="sortable" data-tbl="tpms-body" data-key="protocol">Protocol</th>
+        <th class="sortable num" data-tbl="tpms-body" data-key="frequency_mhz">Freq</th>
+        <th class="sortable num" data-tbl="tpms-body" data-key="pressure_kpa">Pressure</th>
+        <th class="sortable num" data-tbl="tpms-body" data-key="temperature_c">Temp</th>
+        <th class="sortable num" data-tbl="tpms-body" data-key="count">Count</th>
+        <th class="sortable" data-tbl="tpms-body" data-key="last_seen">Last Seen</th>
+      </tr></thead>
+      <tbody id="tpms-body">
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="tpms-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: Cellular -->
+<div class="sig-subpane" data-sub="cellular" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>Cellular Uplink Activity</span>
+      <div class="filter-bar">
+        <select id="cellular-filter-type"><option value="">All Types</option></select>
+        <button onclick="loadCategory('cellular')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">GSM/LTE uplink energy from nearby phones transmitting to cell towers. Detects aggregate activity, not individual devices.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="cellular-body" data-key="technology">Technology</th>
+        <th class="sortable" data-tbl="cellular-body" data-key="band">Band</th>
+        <th class="sortable" data-tbl="cellular-body" data-key="channel">Channel</th>
+        <th class="sortable num" data-tbl="cellular-body" data-key="frequency_mhz">Freq (MHz)</th>
+        <th class="sortable num" data-tbl="cellular-body" data-key="count">Hits</th>
+        <th class="sortable num" data-tbl="cellular-body" data-key="last_snr">Last SNR</th>
+        <th class="sortable" data-tbl="cellular-body" data-key="last_seen">Last Seen</th>
+      </tr></thead>
+      <tbody id="cellular-body">
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="cellular-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: ISM -->
+<div class="sig-subpane" data-sub="ism" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>ISM Devices</span>
+      <div class="filter-bar">
+        <select id="ism-filter-type"><option value="">All Types</option></select>
+        <button onclick="loadCategory('ism')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">ISM band devices on 433/868/915 MHz decoded by rtl_433. Weather stations, door sensors, remotes, and other IoT devices.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="ism-body" data-key="timestamp">Time</th>
+        <th class="sortable" data-tbl="ism-body" data-key="signal_type">Type</th>
+        <th class="sortable" data-tbl="ism-body" data-key="channel">ID</th>
+        <th class="sortable num" data-tbl="ism-body" data-key="frequency_mhz">Freq (MHz)</th>
+        <th class="sortable num" data-tbl="ism-body" data-key="snr_db">SNR</th>
+        <th class="sortable" data-tbl="ism-body" data-key="model">Model</th>
+        <th class="sortable" data-tbl="ism-body" data-key="detail">Detail</th>
+      </tr></thead>
+      <tbody id="ism-body">
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="ism-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: LoRa -->
+<div class="sig-subpane" data-sub="lora" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>LoRa / Meshtastic</span>
+      <div class="filter-bar">
+        <button onclick="loadCategory('lora')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">LoRa chirp spread spectrum energy detections on 868 MHz (EU) or 915 MHz (US). Includes Meshtastic mesh network nodes.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="lora-body" data-key="timestamp">Time</th>
+        <th class="sortable" data-tbl="lora-body" data-key="signal_type">Type</th>
+        <th class="sortable" data-tbl="lora-body" data-key="channel">Channel</th>
+        <th class="sortable num" data-tbl="lora-body" data-key="frequency_mhz">Freq (MHz)</th>
+        <th class="sortable num" data-tbl="lora-body" data-key="snr_db">SNR</th>
+        <th class="sortable" data-tbl="lora-body" data-key="protocol">Protocol</th>
+        <th class="sortable" data-tbl="lora-body" data-key="detail">Detail</th>
+      </tr></thead>
+      <tbody id="lora-body">
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="lora-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: Meshtastic -->
+<div class="sig-subpane" data-sub="meshtastic" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>Meshtastic Mesh</span>
+      <div class="filter-bar">
+        <select id="meshtastic-filter-type"><option value="">All Types</option></select>
+        <button onclick="loadCategory('meshtastic')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Decoded Meshtastic mesh traffic via serial device. Shows node positions, text messages, telemetry (battery, environment), and node identity.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="meshtastic-body" data-key="timestamp">Time</th>
+        <th class="sortable" data-tbl="meshtastic-body" data-key="subtype">Type</th>
+        <th class="sortable" data-tbl="meshtastic-body" data-key="node_name">Node</th>
+        <th class="sortable" data-tbl="meshtastic-body" data-key="node_id">ID</th>
+        <th class="sortable" data-tbl="meshtastic-body" data-key="detail">Detail</th>
+        <th class="sortable num" data-tbl="meshtastic-body" data-key="snr">SNR</th>
+        <th class="sortable num" data-tbl="meshtastic-body" data-key="hops">Hops</th>
+        <th class="sortable" data-tbl="meshtastic-body" data-key="latitude">Position</th>
+      </tr></thead>
+      <tbody id="meshtastic-body">
+        <tr><td colspan="8" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="meshtastic-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: Pagers -->
+<div class="sig-subpane" data-sub="pagers" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>Pagers (POCSAG)</span>
+      <div class="filter-bar">
+        <button onclick="loadCategory('pagers')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">POCSAG pager messages on 153-170 MHz. Used by emergency services and hospitals in some regions.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="pagers-body" data-key="timestamp">Time</th>
+        <th class="sortable" data-tbl="pagers-body" data-key="signal_type">Type</th>
+        <th class="sortable" data-tbl="pagers-body" data-key="channel">Channel</th>
+        <th class="sortable num" data-tbl="pagers-body" data-key="frequency_mhz">Freq (MHz)</th>
+        <th class="sortable num" data-tbl="pagers-body" data-key="snr_db">SNR</th>
+        <th class="sortable" data-tbl="pagers-body" data-key="model">Protocol</th>
+        <th class="sortable" data-tbl="pagers-body" data-key="detail">Detail</th>
+      </tr></thead>
+      <tbody id="pagers-body">
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="pagers-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: Jamming -->
+<div class="sig-subpane" data-sub="jamming" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>Jamming / broadband interference</span>
+      <div class="filter-bar">
+        <button onclick="loadCategory('jamming')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Bands where the noise floor is elevated with broadband character — the signature of a cheap noise jammer, barrage jammer or sweep jammer. Two sources: <b>scanner</b> rows come from live <code>sdr.py jammer</code> (uses spectral flatness to reject narrowband peaks); <b>inferred</b> rows come from <code>sdr.py jammer-detect</code> running post-hoc over stored <code>noise_floor_db</code> values from every other scanner (no extra SDR needed, slightly higher false-positive rate). Neither catches spoofing or sub-second bursts.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="jamming-body" data-key="timestamp">Time</th>
+        <th class="sortable" data-tbl="jamming-body" data-key="source">Source</th>
+        <th class="sortable" data-tbl="jamming-body" data-key="channel">Band</th>
+        <th class="sortable num" data-tbl="jamming-body" data-key="frequency_mhz">Freq (MHz)</th>
+        <th class="sortable num" data-tbl="jamming-body" data-key="baseline_db">Baseline (dB)</th>
+        <th class="sortable num" data-tbl="jamming-body" data-key="observed_db">Observed (dB)</th>
+        <th class="sortable num" data-tbl="jamming-body" data-key="elevation_db">Elev (dB)</th>
+        <th class="sortable num" data-tbl="jamming-body" data-key="flatness">Flatness</th>
+        <th class="sortable num" data-tbl="jamming-body" data-key="duration_s">Dur (s)</th>
+      </tr></thead>
+      <tbody id="jamming-body">
+        <tr><td colspan="9" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="jamming-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+
+<!-- Sub-pane: Rogue -->
+<div class="sig-subpane" data-sub="rogue" style="display:none">
+  <div class="section">
+    <div class="section-title">
+      <span>Rogue-AP activity</span>
+      <div class="filter-bar">
+        <button onclick="loadCategory('rogue')">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">WiFi monitor-mode attack signatures. <b>Deauth</b> rows fire when ≥ 5 deauth/disassoc frames from the same source hit within 10s — the signature of <code>aireplay-ng</code>, <code>mdk4</code>, or similar client-kick tools (one legitimate disconnect doesn't count). <b>Evil-twin</b> rows fire when an SSID we've already catalogued this session appears with a BSSID from a different MAC prefix; chain-hotel false positives are expected — treat <code>crypto_mismatch</code> rows (legit WPA2 → rogue open) as the high-signal ones.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="rogue-body" data-key="timestamp">Time</th>
+        <th class="sortable" data-tbl="rogue-body" data-key="signal_type">Type</th>
+        <th class="sortable" data-tbl="rogue-body" data-key="channel">CH</th>
+        <th class="sortable" data-tbl="rogue-body" data-key="subject">Subject</th>
+        <th class="sortable" data-tbl="rogue-body" data-key="detail">Detail</th>
+        <th class="sortable" data-tbl="rogue-body" data-key="notes">Notes</th>
+        <th class="sortable num" data-tbl="rogue-body" data-key="snr_db">SNR (dB)</th>
+      </tr></thead>
+      <tbody id="rogue-body">
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="rogue-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+</div>
+</div><!-- /tab-signals -->
+
+<!-- Tab: Correlations -->
+<div id="tab-correlations" class="tab-content">
+  <div class="section">
+    <div class="section-title">
+      <span>Device Correlations</span>
+      <div class="filter-bar">
+        <span id="corr-summary" style="font-size:11px;color:#888"></span>
+        <button onclick="loadCorrelations()">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Devices that consistently appear together across signal types. Links a phone's WiFi, BLE, and TPMS into one entity.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="corr-body" data-key="device_a">Device A</th>
+        <th class="sortable" data-tbl="corr-body" data-key="device_b">Device B</th>
+        <th class="sortable num" data-tbl="corr-body" data-key="co_occurrences">Overlap</th>
+        <th class="sortable num" data-tbl="corr-body" data-key="total_a">Total A</th>
+        <th class="sortable num" data-tbl="corr-body" data-key="total_b">Total B</th>
+        <th class="sortable num" data-tbl="corr-body" data-key="ratio">Ratio</th>
+        <th class="sortable" data-tbl="corr-body" data-key="cross_transport">Cross-Transport</th>
+      </tr></thead>
+      <tbody id="corr-body">
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="corr-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+  </div>
+  <div class="section">
+    <div class="section-title"><span>Clusters</span></div>
+    <div class="section-body" id="corr-clusters">
+      <div class="empty">no clusters yet</div>
+    </div>
+  </div>
+  <div class="section">
+    <div class="section-title">
+      <span>Cross-node witnesses</span>
+      <div class="filter-bar">
+        <label>Window:
+          <select id="witness-window">
+            <option value="30">30 s</option>
+            <option value="60">1 min</option>
+            <option value="300" selected>5 min</option>
+            <option value="1800">30 min</option>
+            <option value="3600">1 h</option>
+          </select>
+        </label>
+        <span id="witness-summary" style="font-size:11px;color:#888"></span>
+        <button onclick="loadCrossNodeWitnesses()">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Emitters picked up by 2+ nodes in the window — "server + N01 both saw keyfob X". Complements the Triangulations panel: same data structure, no position requirement, so ADS-B / AIS and emitters with poor GPS coverage still show here.</div>
+    <table>
+      <thead><tr>
+        <th>Type</th>
+        <th>Key</th>
+        <th class="num">Freq (MHz)</th>
+        <th>Witnesses</th>
+        <th class="num">Obs</th>
+        <th>First</th>
+        <th>Last</th>
+      </tr></thead>
+      <tbody id="witness-body">
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Tab: Log -->
+<div id="tab-log" class="tab-content">
+  <div class="section">
+    <div class="section-title">
+      <span>Detections</span>
+      <div class="filter-bar">
+        <select id="det-filter"><option value="">All Types</option></select>
+        <button onclick="loadDetections()">Refresh</button>
+      </div>
+    </div>
+    <div class="tab-desc">Raw detection log from all scanners. Every signal event with timestamp, frequency, SNR, and metadata.</div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-tbl="det-body" data-key="timestamp">Time</th>
+        <th class="sortable" data-tbl="det-body" data-key="signal_type">Type</th>
+        <th class="sortable" data-tbl="det-body" data-key="channel">Ch</th>
+        <th class="sortable num" data-tbl="det-body" data-key="frequency_mhz">Freq (MHz)</th>
+        <th class="sortable num" data-tbl="det-body" data-key="snr_db">SNR</th>
+        <th class="sortable" data-tbl="det-body" data-key="detail">Details</th>
+        <th></th>
+      </tr></thead>
+      <tbody id="det-body">
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
+      </tbody>
+    </table>
+    <div id="det-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div class="load-more">
+      <button id="det-more" onclick="loadDetections(true)">Load More</button>
+    </div>
+  </div>
+</div>
+
+<!-- Tab: Devices -->
+<div id="tab-devices" class="tab-content">
+  <div class="tab-desc" style="margin-bottom:8px">Persistent device fingerprints from BLE advertisements and WiFi probe requests. Tracks devices across MAC rotations using protocol signatures.</div>
+
+  <!-- Summary cards -->
+  <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap" id="dev-stats"></div>
+
+  <!-- Sub-tabs -->
+  <div class="tabs" style="margin-bottom:8px">
+    <button class="dev-subtab-btn active" data-sub="wifi_aps">WiFi APs</button>
+    <button class="dev-subtab-btn" data-sub="wifi_clients">WiFi Clients</button>
+    <button class="dev-subtab-btn" data-sub="ble">BLE</button>
+    <label style="font-size:11px;color:#888;display:flex;align-items:center;gap:4px;text-transform:none;letter-spacing:0;margin-left:auto;padding-right:12px">
+      <input type="checkbox" id="dev-active-only"> Active only
+    </label>
+    <button onclick="loadDevices()" style="margin-right:8px">Refresh</button>
+  </div>
+
+  <!-- WiFi APs sub-pane -->
+  <div class="dev-subpane" data-sub="wifi_aps">
+    <div class="section">
+      <table>
+        <thead><tr>
+          <th style="width:20px"></th>
+          <th class="sortable" data-sub="wifi_aps" data-key="label">SSID</th>
+          <th class="sortable" data-sub="wifi_aps" data-key="bssid_count">BSSID(s)</th>
+          <th class="sortable" data-sub="wifi_aps" data-key="channel">Band / Ch</th>
+          <th class="sortable" data-sub="wifi_aps" data-key="crypto">Crypto</th>
+          <th class="sortable" data-sub="wifi_aps" data-key="manufacturer">Vendor</th>
+          <th class="sortable num" data-sub="wifi_aps" data-key="last_rssi">RSSI</th>
+          <th class="sortable num" data-sub="wifi_aps" data-key="client_count" title="Distinct client MACs seen communicating with this AP. Only populated while the scanner is tuned to the AP's channel, so counts grow slowly with channel hopping.">Clients</th>
+          <th class="sortable" data-sub="wifi_aps" data-key="first_seen">First Seen</th>
+          <th class="sortable" data-sub="wifi_aps" data-key="last_seen">Last Seen</th>
+        </tr></thead>
+        <tbody id="ap-body">
+          <tr><td colspan="10" class="empty">Loading...</td></tr>
+        </tbody>
+      </table>
+    <div id="ap-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    </div>
+  </div>
+
+  <!-- WiFi Clients sub-pane -->
+  <div class="dev-subpane" data-sub="wifi_clients" style="display:none">
+    <div class="section">
+      <table>
+        <thead><tr>
+          <th style="width:20px"></th>
+          <th class="sortable" data-sub="wifi_clients" data-key="label">Device</th>
+          <th class="sortable" data-sub="wifi_clients" data-key="manufacturer">Vendor</th>
+          <th class="sortable num" data-sub="wifi_clients" data-key="last_rssi" title="Most recent RSSI (dBm). Only populated while the client has been seen in the last 5 minutes; idle clients show a dash.">RSSI</th>
+          <th class="sortable num" data-sub="wifi_clients" data-key="mac_count">MACs</th>
+          <th class="sortable num" data-sub="wifi_clients" data-key="ssid_count">SSIDs</th>
+          <th class="sortable num" data-sub="wifi_clients" data-key="sessions">Sessions</th>
+          <th class="sortable num" data-sub="wifi_clients" data-key="total_probes">Probes</th>
+          <th class="sortable" data-sub="wifi_clients" data-key="last_session">Last Seen</th>
+        </tr></thead>
+        <tbody id="wc-body">
+          <tr><td colspan="9" class="empty">Loading...</td></tr>
+        </tbody>
+      </table>
+    <div id="wc-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    </div>
+  </div>
+
+  <!-- BLE sub-pane -->
+  <div class="dev-subpane" data-sub="ble" style="display:none">
+    <div class="section">
+      <table>
+        <thead><tr>
+          <th style="width:20px"></th>
+          <th class="sortable" data-sub="ble" data-key="label">Device</th>
+          <th class="sortable" data-sub="ble" data-key="manufacturer">Vendor</th>
+          <th class="sortable" data-sub="ble" data-key="apple_device">Apple</th>
+          <th class="sortable num" data-sub="ble" data-key="last_rssi" title="Most recent RSSI (dBm) from the Bluetooth HCI advertising report. Only populated while the device has been seen in the last 5 minutes; idle devices show a dash. Closer = higher (less negative) value; -30 dBm is almost touching the adapter, -90 dBm is barely audible.">RSSI</th>
+          <th class="sortable num" data-sub="ble" data-key="mac_count">MACs</th>
+          <th class="sortable num" data-sub="ble" data-key="sessions">Sessions</th>
+          <th class="sortable num" data-sub="ble" data-key="total_probes">Probes</th>
+          <th class="sortable" data-sub="ble" data-key="last_session">Last Seen</th>
+        </tr></thead>
+        <tbody id="ble-body">
+          <tr><td colspan="9" class="empty">Loading...</td></tr>
+        </tbody>
+      </table>
+    <div id="ble-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Tab: Config -->
+<div id="tab-config" class="tab-content">
+  <div class="section">
+    <div class="section-title">Capture Configuration</div>
+    <div class="tab-desc">Active capture devices, frequency coverage, and health status. Shows HackRF channelizer channels and standalone scanner subprocesses.</div>
+    <div class="section-body" id="captures"><div class="empty">loading...</div></div>
+  </div>
+</div>
+
+<!-- Tab: Agents -->
+<div id="tab-agents" class="tab-content">
+  <div class="tabs" style="margin-bottom:8px">
+    <button class="sig-subtab-btn active" data-agent-sub="manage">Manage</button>
+    <button class="sig-subtab-btn" data-agent-sub="dets">Detections</button>
+    <button class="sig-subtab-btn" data-agent-sub="logs">C2 Logs</button>
+  </div>
+
+  <!-- Sub-pane: Manage -->
+  <div class="agent-subpane" data-sub="manage">
+    <div class="section">
+      <div class="section-title">Pending agents</div>
+      <div class="tab-desc">Remote nodes broadcasting HELLO. Click Approve to allow.</div>
+      <table>
+        <thead><tr>
+          <th>Agent ID</th><th>Hardware</th><th>Version</th>
+          <th>First seen</th><th>Action</th>
+        </tr></thead>
+        <tbody id="agents-pending"><tr><td colspan="5" class="empty">no pending agents</td></tr></tbody>
+      </table>
+    </div>
+    <div class="section">
+      <div class="section-title">Approved agents</div>
+      <table>
+        <thead><tr>
+          <th>Agent ID</th><th>Scanner</th><th>State</th><th>GPS</th>
+          <th>Sats</th><th>CPU</th><th>Uptime</th><th>Last seen</th><th>Action</th>
+        </tr></thead>
+        <tbody id="agents-approved"><tr><td colspan="9" class="empty">no approved agents</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Sub-pane: Detections -->
+  <div class="agent-subpane" data-sub="dets" style="display:none">
+    <div class="section">
+      <div class="section-title">Recent detections from agents</div>
+      <div class="tab-desc">Rows forwarded over the mesh from remote nodes. Server-local captures are not shown here — see the per-category tabs for those.</div>
+      <table>
+        <thead><tr>
+          <th>Time</th><th>Agent</th><th>Type</th><th>Channel</th>
+          <th>Freq (MHz)</th><th>RSSI (dB)</th><th>SNR (dB)</th><th>Lat, Lon</th>
+        </tr></thead>
+        <tbody id="agents-detections"><tr><td colspan="8" class="empty">no detections from agents yet</td></tr></tbody>
+      </table>
+      <div id="agents-detections-pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    </div>
+  </div>
+
+  <!-- Sub-pane: C2 Logs -->
+  <div class="agent-subpane" data-sub="logs" style="display:none">
+    <div class="section">
+      <div class="section-title">
+        <span>C2 message log</span>
+        <div class="filter-bar">
+          <label><input type="checkbox" id="agents-comms-tx" checked> TX (server → agent)</label>
+          <label><input type="checkbox" id="agents-comms-rx" checked> RX (agent → server)</label>
+          <label>Tag:
+            <select id="agents-comms-tag">
+              <option value="">all</option>
+              <option>HELLO</option><option>APPROVE</option>
+              <option>CMD</option><option>CFG</option>
+              <option>RES</option><option>DET</option>
+              <option>STAT</option><option>LOG</option>
+              <option>CFGINFO</option><option>SCANINFO</option>
+              <option>ACK</option>
+            </select>
+          </label>
+          <button onclick="loadAgentComms()">Refresh</button>
+        </div>
+      </div>
+      <div class="tab-desc">Every C2 message the server has sent or received in this session, newest first. Capped to the last 500 events. Server restart resets the buffer.</div>
+      <table>
+        <thead><tr>
+          <th>Time</th><th>Dir</th><th>Tag</th><th>Agent</th><th>Raw payload</th>
+        </tr></thead>
+        <tbody id="agents-comms"><tr><td colspan="5" class="empty">no C2 messages yet</td></tr></tbody>
+      </table>
+      <div id="agents-comms-pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Tab: Timeline -->
+<div id="tab-timeline" class="tab-content">
+  <div class="section">
+    <div class="section-title">Activity (last 60 minutes)</div>
+    <div class="tab-desc">Detection count per minute across all signal types. Helps spot bursts of activity or quiet periods.</div>
+    <div class="chart-container" id="activity-chart">
+      <div class="empty">loading...</div>
+    </div>
+    <div class="activity-summary" id="activity-summary"></div>
+  </div>
+</div>
+
+<!-- Status -->
+<div class="status-bar">
+  <span class="status-dot" id="status-dot"></span>
+  <span id="status-text">connecting...</span>
+</div>
+
+<!-- Hidden audio element -->
+<audio id="audio-player" style="display:none"></audio>
+<script src="/static/leaflet.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
