@@ -85,8 +85,9 @@ def _run_one(args):
     t0 = time.time()
     try:
         r = subprocess.run(
-            ["python3", path],
-            capture_output=True, text=True,
+            [sys.executable, path],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env={**os.environ, "PYTHONUTF8": "1"},
             cwd=REPO_ROOT,
             timeout=300,
         )
@@ -100,7 +101,7 @@ def _run_one(args):
 def _whisper_available():
     try:
         subprocess.run(
-            ["python3", "-c", "import whisper"],
+            [sys.executable, "-c", "import whisper"],
             capture_output=True, check=True, timeout=10, cwd=REPO_ROOT,
         )
         return True
