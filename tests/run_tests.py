@@ -72,6 +72,7 @@ SW_TESTS = [
     ("WiFi rogue-AP (deauth + evil-twin)", "tests/sw/test_wifi_rogue.py"),
     ("HackRF worker subprocess",       "tests/sw/test_hackrf_worker.py"),
     ("WiFi RemoteID (beacon + NaN)",   "tests/sw/test_remote_id_wifi.py"),
+    ("BLE RemoteID",                   "tests/sw/test_remote_id_ble.py"),
     ("Ubertooth BLE capture",          "tests/sw/test_ubertooth_capture.py"),
 ]
 

@@ -21,6 +21,7 @@ import json
 import struct
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime
 
 from parsers.base import BaseParser
@@ -85,6 +86,20 @@ OPERATOR_CLASSIFICATIONS = {
 # Dedup window — don't log same drone more than once per N seconds
 DEDUP_WINDOW = 5
 
+# Legacy (Bluetooth 4) advertisements carry one message each, so the ID and the
+# position arrive separately. F3411 repeats static messages at least every 3 s;
+# wait a little longer than that for the ID before logging under the MAC.
+ID_WAIT = 3.5
+
+# Transmitters remembered while merging their messages
+MAX_TRACKED = 256
+
+
+LOCATION_FIELDS = (
+    "latitude", "longitude", "pressure_alt_m", "geodetic_alt_m", "height_m",
+    "height_type", "speed_ms", "vert_speed_ms", "direction_deg",
+)
+
 
 def _decode_lat_lon(raw):
     """Decode ODID lat/lon from int32 (1e-7 degrees)."""
@@ -94,17 +109,38 @@ def _decode_lat_lon(raw):
 
 
 def _decode_altitude(raw):
-    """Decode ODID altitude from uint16 (0.5m resolution, -1000m offset)."""
-    if raw == 0xFFFF:
+    """Decode ODID altitude from uint16 (0.5m resolution, -1000m offset).
+
+    An encoded value of 0 (-1000 m) means unknown.
+    """
+    if raw in (0, 0xFFFF):
         return None
     return (raw / 2.0) - 1000.0
 
 
-def _decode_speed(raw):
-    """Decode ODID speed from uint8 (0.25 m/s resolution) or uint16."""
-    if raw == 0xFF or raw == 0xFFFF:
-        return None
-    return raw * 0.25
+def _decode_speed(raw, mult):
+    """Decode ODID horizontal speed.
+
+    0.25 m/s steps up to 63.75 m/s; with the multiplier bit set, 0.75 m/s
+    steps on top of that. 255 m/s means unknown.
+    """
+    speed = raw * 0.75 + 255 * 0.25 if mult else raw * 0.25
+    return speed if speed < 255 else None
+
+
+def _decode_vertical_speed(raw):
+    """Decode ODID vertical speed (0.5 m/s steps). 63 m/s means unknown."""
+    speed = raw * 0.5
+    return speed if abs(speed) <= 62 else None
+
+
+def _decode_direction(raw, east_west):
+    """Decode ODID track direction: 0-179 plus 180 when the E/W bit is set.
+
+    361 means unknown.
+    """
+    direction = raw + 180 if east_west else raw
+    return direction if direction <= 360 else None
 
 
 def _parse_basic_id(payload):
@@ -127,12 +163,11 @@ def _parse_location(payload):
     """Parse Location/Vector message (type 0x1)."""
     if len(payload) < 22:
         return None
-    status = (payload[0] >> 4) & 0x0F
     height_type = (payload[0] >> 2) & 0x01  # 0=above takeoff, 1=AGL
     ew_direction = (payload[0] >> 1) & 0x01
-    speed_mult = payload[0] & 0x01  # 0 = 0.25 m/s, 1 = 0.75 m/s
+    speed_mult = payload[0] & 0x01
 
-    direction = struct.unpack("B", payload[1:2])[0]  # 0-360 degrees
+    direction_raw = struct.unpack("B", payload[1:2])[0]
     speed_raw = struct.unpack("B", payload[2:3])[0]
     vert_speed_raw = struct.unpack("b", payload[3:4])[0]  # signed
 
@@ -143,16 +178,6 @@ def _parse_location(payload):
     geodetic_alt = struct.unpack("<H", payload[14:16])[0]
     height = struct.unpack("<H", payload[16:18])[0]
 
-    h_accuracy = (payload[18] >> 4) & 0x0F
-    v_accuracy = payload[18] & 0x0F
-    baro_accuracy = (payload[19] >> 4) & 0x0F
-    speed_accuracy = payload[19] & 0x0F
-    timestamp_raw = struct.unpack("<H", payload[20:22])[0]
-
-    speed_factor = 0.75 if speed_mult else 0.25
-    speed = speed_raw * speed_factor if speed_raw != 0xFF else None
-    vert_speed = vert_speed_raw * 0.5 if vert_speed_raw != 0x7F else None
-
     result = {
         "latitude": _decode_lat_lon(lat),
         "longitude": _decode_lat_lon(lon),
@@ -160,9 +185,9 @@ def _parse_location(payload):
         "geodetic_alt_m": _decode_altitude(geodetic_alt),
         "height_m": _decode_altitude(height),
         "height_type": "AGL" if height_type else "above_takeoff",
-        "speed_ms": speed,
-        "vert_speed_ms": vert_speed,
-        "direction_deg": direction if direction != 0xFF else None,
+        "speed_ms": _decode_speed(speed_raw, speed_mult),
+        "vert_speed_ms": _decode_vertical_speed(vert_speed_raw),
+        "direction_deg": _decode_direction(direction_raw, ew_direction),
     }
     # Remove None values for cleaner output
     return {k: v for k, v in result.items() if v is not None}
@@ -181,7 +206,10 @@ def _parse_system(payload):
     """Parse System message (type 0x4)."""
     if len(payload) < 18:
         return None
-    classification = (payload[0] >> 4) & 0x0F
+    # Bits 2-4 say which region's classification applies; the EU category itself
+    # is in the upper half of byte 16 and is only meaningful when that is 1.
+    classification_type = (payload[0] >> 2) & 0x07
+    classification = (payload[16] >> 4) & 0x0F if classification_type == 1 else 0
     operator_lat = struct.unpack("<i", payload[1:5])[0]
     operator_lon = struct.unpack("<i", payload[5:9])[0]
     area_count = struct.unpack("<H", payload[9:11])[0]
@@ -296,6 +324,7 @@ class RemoteIDParser(BaseParser):
         super().__init__(logger)
         self.min_rssi = min_rssi
         self._registry = drone_registry or get_drone_registry()
+        self._pending = OrderedDict()  # addr -> {"first_seen", "info"}
 
     def handle_frame(self, frame):
         """Process a BLE advertisement frame: (addr, addr_type, ad_bytes, rssi)."""
@@ -324,8 +353,9 @@ class RemoteIDParser(BaseParser):
         if odid_data[0] != ODID_APP_CODE:
             return
 
-        # Skip the app code byte — rest is the ODID message
-        payload = odid_data[1:]
+        # Skip the app code and the message counter that follows it — the rest
+        # is the ODID message
+        payload = odid_data[2:]
         if len(payload) < 1:
             return
 
@@ -337,6 +367,10 @@ class RemoteIDParser(BaseParser):
         # Build detection metadata
         drone_info = self._merge_messages(messages, addr, rssi)
         drone_info["transport"] = "BLE"
+        if not drone_info.get("drone_id"):
+            drone_info.pop("drone_id", None)
+            if time.time() - self._pending[addr]["first_seen"] < ID_WAIT:
+                return
 
         # Dedup via shared registry (cross-transport)
         drone_id = drone_info.get("drone_id", addr)
@@ -409,11 +443,11 @@ class RemoteIDParser(BaseParser):
         # proto_version = payload[0] & 0x0F
 
         if msg_type == MSG_PACK:
-            # Message Pack — contains multiple messages
-            if len(payload) < 2:
+            # Message Pack: [0xFn] [message size = 25] [count] [messages …]
+            if len(payload) < 3 or payload[1] != 25:
                 return messages
-            msg_count = payload[1]
-            offset = 2
+            msg_count = payload[2]
+            offset = 3
             for _ in range(msg_count):
                 if offset + 25 > len(payload):
                     break
@@ -433,14 +467,23 @@ class RemoteIDParser(BaseParser):
         return messages
 
     def _merge_messages(self, messages, addr, rssi):
-        """Merge multiple ODID messages into a single drone info dict."""
-        info = {"mac": addr, "rssi": rssi}
+        """Merge ODID messages with what this transmitter already sent."""
+        state = self._pending.setdefault(
+            addr, {"first_seen": time.time(), "info": {}})
+        self._pending.move_to_end(addr)
+        if len(self._pending) > MAX_TRACKED:
+            self._pending.popitem(last=False)
+        info = state["info"]
+        info.update(mac=addr, rssi=rssi)
 
         for msg in messages:
             msg_type = msg.pop("_msg_type", None)
             if msg_type == MSG_BASIC_ID:
                 info.update(msg)
             elif msg_type == MSG_LOCATION:
+                # A field missing now is unknown now: don't keep the old value
+                for key in LOCATION_FIELDS:
+                    info.pop(key, None)
                 info.update(msg)
             elif msg_type == MSG_SELF_ID:
                 info["self_id"] = msg
@@ -449,7 +492,7 @@ class RemoteIDParser(BaseParser):
             elif msg_type == MSG_OPERATOR_ID:
                 info.update(msg)
 
-        return info
+        return dict(info)
 
     @property
     def detection_count(self):
