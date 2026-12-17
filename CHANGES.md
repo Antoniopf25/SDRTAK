@@ -1,6 +1,6 @@
-# Changes from arall/sigint
+# Changes
 
-Based on [arall/sigint](https://github.com/arall/sigint) at commit 7147b25 (2026-12-15).
+Everything modified since the first commit of this repository (2026-12-15).
 
 ## 2026-12-17
 

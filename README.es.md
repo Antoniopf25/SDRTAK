@@ -4,8 +4,6 @@
 
 ATAK + SDR para detectar señales de radio, localizarlas y verlas en un mapa en directo.
 
-> SDRTAK es una versión de [arall/sigint](https://github.com/arall/sigint), creado por Gerard Arall, que escribió el sistema en el que se basa. Los cambios de esta versión están en [CHANGES.md](CHANGES.md) (en inglés).
-
 ![Mapa de la demostración, con un dron desconocido dentro de la zona de aviso](docs/images/demo-es.png)
 
 Con uno o varios receptores SDR, detecta walkie-talkies, aeronaves, barcos, drones, mandos, sensores de neumáticos, móviles, WiFi, Bluetooth y más. Guarda cada detección, la enseña en un panel web y la envía a ATAK. Varios nodos repartidos y unidos por una malla Meshtastic pueden localizar a un emisor entre todos.
@@ -41,7 +39,7 @@ Los controladores y programas que hacen falta están en **[docs/install.md](docs
 
 ## Documentación
 
-La [guía de uso](docs/guia.md) está en español. El resto, en [docs/](docs/), en inglés.
+La [guía de uso](docs/guia.md) está en español. El resto, en [docs/](docs/), en inglés, igual que la [lista de cambios](CHANGES.md).
 
 ## Licencia
 

@@ -4,8 +4,6 @@
 
 ATAK + SDR for signal detection, triangulation, and real-time situational awareness.
 
-> SDRTAK is a fork of [arall/sigint](https://github.com/arall/sigint), created by Gerard Arall, who wrote the system this is built on. What this version changes is listed in [CHANGES.md](CHANGES.md).
-
 ![Map of the demo, with an unknown drone inside the alert zone](docs/images/demo.png)
 
 A distributed SIGINT system. A central server scans bands continuously with wideband SDRs and coordinates remote sensor nodes over a Meshtastic mesh. Short-burst signals (keyfobs, TPMS, pagers) are scanned autonomously and triangulated post-hoc; longer transmissions (PMR voice, cellular uplinks) are tasked to nodes on demand. Detections flow into SQLite, surface on a live web dashboard, and stream as CoT events to ATAK for map overlay.
@@ -41,7 +39,7 @@ See **[docs/install.md](docs/install.md)** for system dependencies, SDR drivers,
 
 ## Documentation
 
-Full documentation lives in **[docs/](docs/)**.
+Full documentation lives in **[docs/](docs/)**. What changed in each version is in [CHANGES.md](CHANGES.md).
 
 ## License
 
