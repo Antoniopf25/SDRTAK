@@ -17,7 +17,7 @@ src/
   utils/                  # DB, logging, transcription, triangulation, correlation
   scanners/               # Thin orchestrators — wire capture source + parsers
   web/                    # Dashboard UI (reads from .db + JSON sidecars)
-    static/               # index.html / style.css / app.js / leaflet.*
+    static/               # index.html / style.css / i18n.js / alerts.js / app.js / leaflet.*
 tests/
   sw/                     # Software-only tests (no hardware needed)
   hw/                     # Hardware tests (require HackRF and/or RTL-SDR)
@@ -52,6 +52,8 @@ sudo python3 sdr.py server [config.json]     # Central server (all captures)
 python3 sdr.py triangulate a.db b.db c.db    # RSSI multilateration
 python3 sdr.py heatmap output/*.db           # RF heatmap KML for ATAK
 python3 sdr.py correlate output/*.db         # Device co-occurrence analysis
+python3 sdr.py demo [--db FILE]              # Dashboard with invented or replayed signals, no radio
+python3 sdr.py export csv|kml|pdf            # Export stored detections
 
 # Tests (from project root)
 ./tests/run_tests.sh                         # Full SW test suite
@@ -113,6 +115,18 @@ Column sorting: add `class="sortable"` + `data-tbl="<tbody-id>"` + `data-key="<r
 Map: Leaflet 1.9.4 vendored (no CDN). `L.circleMarker` (no PNG images). Lazy-init on first tab activation, `invalidateSize` after 100ms.
 
 `DISPLAY_NAMES` in `scanners/server.py` maps internal names to UI labels.
+
+### Entities, Known Devices and Alerts
+
+- `utils/entities.py` is the only place that decides what counts as "the same device" (`aircraft:<icao>`, `drone:<serial>`, `ble:<dev_sig>`...). Known list, alerts and exports all use its key.
+- `utils/alerts.py` polls `detections.db` instead of hooking into scanners, so it covers every producer. Several engines may share a database: each batch is claimed with `BEGIN IMMEDIATE` and a cursor stored in the DB.
+- Alerts are stored as rule + data; `text_of(alert, lang)` writes the sentence when it is shown.
+- `known_devices.json` and `alert_rules.json` are written through `utils/jsonstore.py` (atomic, locked) and survive `--wipe`.
+- `scanners/demo.py` only ever writes to `<output>/demo`.
+
+### Languages
+
+Dashboard, alerts, PDF, README and user guide exist in English and Spanish; terminal output and technical docs only in English. New dashboard text needs its entry in `static/i18n.js` (`tests/sw/test_i18n.py` checks it).
 
 ### FM Voice Pipeline
 

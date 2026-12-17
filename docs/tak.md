@@ -2,9 +2,26 @@
 
 Detections are streamed as CoT (Cursor on Target) events over SSL to a TAK Server, appearing as markers on ATAK maps in real-time. Each detection includes GPS coordinates, signal type, frequency, and SNR.
 
-## Client Certificate Setup
+## Connecting with a username and password
 
-The `signClient` enrollment API may not work on all TAK 5.x deployments. Generate the client certificate directly on the TAK Server instead.
+Works with TAK Server 5.x and OpenTAKServer, the same way ATAK enrolls.
+
+1. Put the server's CA in `atak/`: `ca.pem`, or the `caCert.p12` / `truststore-*.p12` from its data package.
+2. Set the server in `.env` (`TAK_HOST`, and `TAK_PORT` if it isn't 8089), or leave the package's `config.pref` in `atak/`.
+3. Enroll once, then check the connection:
+
+```sh
+python src/sdr.py tak-enroll -u <username>     # asks for the password
+python src/sdr.py tak-test
+```
+
+The certificate and its key stay in `atak/`. Without a CA the password is not sent; `--insecure` sends it anyway, so use it only on a network you trust.
+
+With `--tak`, detections, [alerts](guide.md#alerts) and the sensor itself appear on the map. Alerts arrive as a chat message to everyone plus an emergency marker.
+
+## Client certificate by hand
+
+If the server has no enrollment port, generate the certificate on the TAK Server.
 
 **1. Generate the certificate** — SSH into the TAK Server:
 

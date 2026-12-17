@@ -829,6 +829,11 @@ Examples:
         "--username", "-u",
         help="TAK Server username",
     )
+    tak_parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help="Send the password even if the server's certificate can't be verified",
+    )
 
     # TAK Server connection test
     subparsers.add_parser(
@@ -1092,6 +1097,52 @@ Examples:
         help="Output directory to serve (default: --output value)",
     )
 
+    # Demo: invented or recorded signals, no radio
+    demo_parser = subparsers.add_parser(
+        "demo",
+        help="Try the dashboard and ATAK with invented or recorded signals "
+             "(no radio needed)",
+    )
+    demo_parser.add_argument("-p", "--port", type=int, default=8080,
+                             help="HTTP port (default: 8080)")
+    demo_parser.add_argument("--db", metavar="FILE",
+                             help="Replay this recorded detections.db instead of "
+                                  "the invented scene")
+    demo_parser.add_argument("--session", type=int, metavar="N",
+                             help="With --db: replay only this session number")
+    demo_parser.add_argument("--speed", type=float, default=1.0,
+                             help="Times faster than real time (default: 1)")
+    demo_parser.add_argument("--lat", type=float, default=39.4441,
+                             help="Latitude of the invented scene (default: "
+                                  "Valencia harbour)")
+    demo_parser.add_argument("--lon", type=float, default=-0.3160,
+                             help="Longitude of the invented scene")
+    demo_parser.add_argument("--lang", choices=("es", "en"), default=None,
+                             help="Language of the invented names and alerts "
+                                  "(default: SDRTAK_LANG, or es)")
+
+    # Reports from the stored data
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Save the stored detections as CSV, KML (Google Earth / ATAK) or "
+             "a PDF report",
+    )
+    export_parser.add_argument("format", choices=("csv", "kml", "pdf"))
+    export_parser.add_argument("-f", "--file", metavar="FILE",
+                               help="File to write (default: sdrtak-<date> in the "
+                                    "current folder)")
+    export_parser.add_argument("--cat", default="", metavar="LIST",
+                               help="Only these categories, comma-separated, e.g. "
+                                    "drones,aircraft")
+    export_parser.add_argument("--session", type=int, metavar="N",
+                               help="Only this session number")
+    export_parser.add_argument("--hours", type=float,
+                               help="Only the last N hours")
+    export_parser.add_argument("--hide-known", action="store_true",
+                               help="Leave out the devices marked as known")
+    export_parser.add_argument("--lang", choices=("es", "en"), default=None,
+                               help="Language (default: SDRTAK_LANG, or es)")
+
     # Meshtastic C2 agent
     agent_parser = subparsers.add_parser(
         "agent",
@@ -1148,7 +1199,9 @@ Examples:
         if os.path.isdir(output_dir):
             import glob
             files = glob.glob(os.path.join(output_dir, '**', '*'), recursive=True)
-            files = [f for f in files if os.path.isfile(f)]
+            # Settings the user typed in are not data
+            files = [f for f in files if os.path.isfile(f) and os.path.basename(f)
+                     not in ("known_devices.json", "alert_rules.json")]
             if not files:
                 print(f"Output directory is already empty: {output_dir}")
             else:
@@ -1353,10 +1406,14 @@ def _dispatch_scanner(args):
         _run_tak_clear(args)
         return
 
+    if args.command == "export":
+        _run_export(args)
+        return
+
     # Pre-flight SDR check for scanners that need it
     sdr_scanners = {"pmr", "fm", "keyfob", "tpms", "gsm", "lte", "adsb",
-                    "ais", "pocsag", "scan", "ism", "record", "replay", "lora",
-                    "jammer"}
+                    "ais", "pocsag", "pager", "scan", "ism", "record", "rec",
+                    "lora", "jammer"}
     # PMR streams IQ through the rtl_sdr CLI (V4 librtlsdr from /usr/local/lib)
     # when PMR_USE_RTL_SDR_CLI=1 (default). _check_sdr uses pyrtlsdr (Debian
     # librtlsdr 2.0.x). Back-to-back open+close on the same dongle from two
@@ -1366,12 +1423,18 @@ def _dispatch_scanner(args):
     # in that path — the rtl_sdr CLI surfaces the same errors itself.
     if args.command == "pmr" and os.environ.get("PMR_USE_RTL_SDR_CLI", "1") not in ("0", ""):
         sdr_scanners.discard("pmr")
-    if args.command in sdr_scanners:
+    # Listings and the analysis of recorded files never touch the radio.
+    needs_sdr = args.command in sdr_scanners and not (
+        getattr(args, "list", False) or getattr(args, "list_presets", False))
+    if needs_sdr:
         if not _check_sdr(args.device_index):
             sys.exit(1)
 
     gps = _start_gps(args)
     tak_client = _start_tak(args)
+    if tak_client and gps:
+        tak_client.position_fn = lambda: gps.position
+        tak_client.send_identity()
 
     if args.command in ("triangulate", "tri"):
         from utils.triangulate import run_triangulation
@@ -1857,7 +1920,21 @@ def _dispatch_scanner(args):
     elif args.command == "web":
         from web import run_web_server
         output_dir = getattr(args, 'dir', None) or args.output
-        run_web_server(output_dir, port=args.port)
+        run_web_server(output_dir, port=args.port, tak_client=tak_client)
+
+    elif args.command == "demo":
+        from scanners.demo import run_demo
+        from utils.alerts import default_lang
+        run_demo(
+            output_dir=os.path.join(args.output, "demo"),
+            port=args.port,
+            db=args.db,
+            session=args.session,
+            speed=args.speed,
+            center=(args.lat, args.lon),
+            lang=args.lang or default_lang(),
+            tak_client=tak_client,
+        )
 
     elif args.command == "agent":
         from agent.main import run as agent_run
@@ -1879,9 +1956,31 @@ def _dispatch_scanner(args):
         _run_multi(args)
 
 
+def _run_export(args):
+    """Write the stored detections to a CSV, KML or PDF file."""
+    from utils.alerts import default_lang
+    from utils.db import default_db_path
+    from web import export
+    db_path = default_db_path(args.output)
+    if not os.path.exists(db_path):
+        print(f"Error: no detections stored yet ({db_path} does not exist)")
+        sys.exit(1)
+    path = args.file or export.filename(args.format)
+    body = export.build(
+        args.output, args.format, lang=args.lang or default_lang(),
+        categories=[c for c in args.cat.split(",") if c],
+        session_id=args.session,
+        window_seconds=args.hours * 3600 if args.hours else None,
+        hide_known=args.hide_known)
+    with open(path, "wb") as f:
+        f.write(body)
+    print(f"Saved {os.path.abspath(path)} ({len(body) / 1024:.0f} KB)")
+
+
 def _run_tak_clear(args):
     """Delete all SDR markers from TAK Server."""
     import glob
+    import sqlite3
     from utils.tak import setup_tak, delete_cot
     from utils import db as _db
 
@@ -1908,6 +2007,8 @@ def _run_tak_clear(args):
                     uids.add(f"sdr-{sig_type}-{channel}")
                 else:
                     uids.add(f"sdr-{sig_type}-{float(freq)/1e6:.3f}")
+        except sqlite3.Error:
+            pass    # devices.db, calibration.db: no detections in there
         finally:
             conn.close()
 
@@ -1971,8 +2072,8 @@ def _run_tak_test(args):
             gps = _start_gps(args)
         except Exception:
             pass
-    lat = gps.latitude if gps and hasattr(gps, 'latitude') and gps.latitude else 0.0
-    lon = gps.longitude if gps and hasattr(gps, 'longitude') and gps.longitude else 0.0
+    lat, lon = gps.position if gps else (None, None)
+    lat, lon = lat or 0.0, lon or 0.0
 
     det = SignalDetection.create(
         signal_type="test",
@@ -2006,22 +2107,32 @@ def _run_tak_test(args):
 def _run_tak_enroll(args):
     """Enroll for a TAK Server client certificate."""
     import getpass
-    from utils.tak import parse_tak_config, extract_ca_pem, enroll_client_cert
+    from utils.tak import parse_tak_config, find_ca_pem, enroll_client_cert
 
     config_dir = args.tak_dir
-    config = parse_tak_config(config_dir)
+    if os.path.exists(os.path.join(config_dir, "config.pref")):
+        config = parse_tak_config(config_dir)
+    else:
+        config = {"host": os.environ.get("TAK_HOST")}
+    if not config.get("host"):
+        print("[TAK] Set TAK_HOST in .env, or put the data package's "
+              f"config.pref in {config_dir}")
+        sys.exit(1)
 
-    # Extract CA cert
-    p12_path = os.path.join(config_dir, "caCert.p12")
-    ca_pem = os.path.join(config_dir, "ca.pem")
-    extract_ca_pem(p12_path, config.get("ca_password", "atakatak"), ca_pem)
+    ca_pem = find_ca_pem(config_dir, config.get("ca_password")
+                         or os.environ.get("TAK_CA_PASSWORD", "atakatak"))
+    if not ca_pem:
+        print(f"[TAK] No CA cert in {config_dir}: copy there the server's ca.pem, "
+              "caCert.p12 or truststore-root.p12")
+        sys.exit(1)
     print(f"[TAK] CA cert: {ca_pem}")
 
     # Get credentials
     username = args.username or input("TAK username: ")
     password = getpass.getpass("TAK password: ")
 
-    enrollment_port = config.get("enrollment_port", 8446)
+    enrollment_port = (config.get("enrollment_port")
+                       or int(os.environ.get("TAK_ENROLL_PORT", "8446")))
     uid = f"sdr-{args.device_id}"
 
     cert_path, key_path = enroll_client_cert(
@@ -2032,6 +2143,7 @@ def _run_tak_enroll(args):
         password=password,
         cert_dir=config_dir,
         uid=uid,
+        insecure=args.insecure,
     )
     print(f"[TAK] Enrolled. Cert: {cert_path}")
     print(f"[TAK] Use --tak flag to stream detections to TAK Server.")

@@ -19,6 +19,8 @@ You can also set `"web_port": 3000` in the server JSON config.
 ## Tabs
 
 - **Live** — per-category overview grid (count, unique count, last-seen) plus a recent events feed.
+- **Alerts** — history, rules, zones and delivery to TAK. See [guide.md](guide.md#alerts).
+- **Known** — the user's own devices: renamed or removed here, marked with ☆ everywhere else.
 - **Map** — Leaflet 1.9.4 (vendored; no CDN, no PNG markers). Layer toggles for Aircraft, Vessels, Drones, Operators, Mesh, Triangulations. Fit All button, auto-fit on first load, zoom/pan persists across tab switches. Two side panels:
   - **Sources** — every detection source (server + each agent) with its position, recent detection count, and last-seen signal. Markers are draggable — drag to pin a position (black outline + 📌). Override persists to `output/position_overrides.json` and mirrors into the calibration DB's `cal_meta` so expected-RSSI math picks it up. Popup carries an Unpin link on manually positioned sources that reverts to config- or DET-derived position.
   - **Triangulations** — real-time fixes from `/api/map/triangulations`. Shows recent multilateration results (type · key, error ±m, node count, relative timestamp) with click-to-zoom. Map renders each fix as a dashed pink crosshair with an error-radius ring. Popup lists contributing nodes, per-observation RSSI, and a green check per calibrated reading.
@@ -70,6 +72,13 @@ Every endpoint returns JSON except the audio and FPV streams.
 | `POST /api/agents/approve` | `{"agent_id": "..."}` |
 | `POST /api/agents/cmd` | `{"agent_id": "...", "verb": "START|STOP|STATUS|SET", "args": [...]}` — returns the allocated seq |
 | `POST /api/agents/cfg` | `{"agent_id": "...", "key": "...", "value": "..."}` |
+| `GET /api/known` | Known devices, `{key: {name, added}}` |
+| `POST /api/known` | Add or rename: `{"key": "aircraft:abc123", "name": "..."}` |
+| `DELETE /api/known?key=` | Remove one |
+| `GET /api/alerts` | Alerts, newest first: `?since=<id>&limit=&lang=es|en` |
+| `DELETE /api/alerts` | Empty the history |
+| `GET`, `POST /api/alerts/rules` | Rules, zones and TAK settings |
+| `GET /api/export` | `?format=csv|kml|pdf&cat=a,b&session=&window=<h>&lang=&known=0` |
 | `GET /api/fpv/frame` | Latest FPV analog-video JPEG frame |
 | `GET /api/fpv/stream` | Live FPV JPEG stream (multipart) |
 | `GET /audio/<filename>` | WAV playback for voice transmissions |
@@ -79,6 +88,14 @@ Every endpoint returns JSON except the audio and FPV streams.
 No in-memory deque, no per-type counter in the read path. Every dashboard endpoint runs direct SQL against every `.db` in the output directory — including standalone scanner subprocesses that write to their own files. The tailer keeps a 2-second cache of Live-tab state so SSE broadcasts don't block on the ~200 ms aggregation query; everything else is computed on demand.
 
 A consequence: to add a new category, add the SQL query in `web/fetch.py` and the tab-renderer in `web/static/app.js`. No in-memory bookkeeping to wire up.
+
+## Languages
+
+The English text is the key: `T('no detections')` in the scripts, plain text in `index.html`. Its Spanish goes in `_ES`, in `static/i18n.js`, which must stay valid JSON. `tests/sw/test_i18n.py` fails if one is missing.
+
+## Security
+
+There is no login, and JSON answers allow any origin. Keep the port inside a trusted network. Text heard over the air goes through `esc()` before reaching the page, and through `escJs()` inside an `onclick`.
 
 ## Column sorting
 

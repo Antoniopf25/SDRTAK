@@ -574,7 +574,11 @@ class ServerOrchestrator:
             self._heatmap.on_detection(detection)
         except Exception:
             pass
+        # Standalone scanners run with --tak and send their own; these are the
+        # captures handled in this process and in the HackRF workers.
         try:
+            if self.tak_client:
+                self.tak_client.send_detection(detection)
             self._trail_tracker.on_detection(detection)
         except Exception:
             pass
@@ -634,8 +638,12 @@ class ServerOrchestrator:
         captures_cfg = self.config.get("captures", [])
 
         # Check if any capture needs root
-        needs_root = any(e["type"] in ("ble", "ubertooth", "wifi") for e in captures_cfg)
-        if needs_root and os.geteuid() != 0:
+        linux_only = ("ble", "ubertooth", "wifi")
+        needs_root = any(e["type"] in linux_only for e in captures_cfg)
+        # os.geteuid doesn't exist on Windows, where BlueZ and monitor mode
+        # don't either: those captures are skipped below.
+        has_root = hasattr(os, "geteuid")
+        if needs_root and has_root and os.geteuid() != 0:
             print("[WARN] BLE/Ubertooth/WiFi captures require root. Run with: sudo python3 sdr.py server")
             print("       BLE/Ubertooth/WiFi captures will be skipped.")
 
@@ -645,6 +653,11 @@ class ServerOrchestrator:
 
             if entry.get("disabled"):
                 print(f"  [-] Skipping disabled capture '{cap_name}'")
+                continue
+
+            if cap_type in linux_only and not has_root:
+                print(f"  [-] Skipping '{cap_name}': {cap_type} captures need Linux")
+                self._set_status(cap_name, "failed", f"{cap_type} captures need Linux")
                 continue
 
             self._set_status(cap_name, "pending", "setting up")
@@ -1324,12 +1337,18 @@ class ServerOrchestrator:
         # Start web UI if configured
         if self._web_port:
             from web import start_web_server_background
-            start_web_server_background(
+            from web.server import print_addresses
+            if start_web_server_background(
                 self._output_dir,
                 port=self._web_port,
                 agent_manager=self._agent_manager,
-            )
-            print(f"  [+] Web UI: http://0.0.0.0:{self._web_port}/")
+                tak_client=self.tak_client,
+            ):
+                print_addresses(self._web_port, prefix="  [+] Web UI")
+        elif self.tak_client:
+            # No dashboard, but the alerts still have to reach ATAK
+            from utils.alerts import AlertEngine
+            AlertEngine(self._output_dir, self.tak_client).start()
 
         print(f"\n{_col('bold', '[SERVER]')} All captures running. {_col('dim', 'Ctrl+C to stop.')}")
         print(f"{_col('bold', '[SERVER]')} Parser output → {_col('dim', log_path)}\n")

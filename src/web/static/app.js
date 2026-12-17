@@ -29,11 +29,15 @@ const TYPE_COLORS = {
   "Meshtastic-Node": "#9575cd",
   "pocsag": "#ccc"
 };
+// Names heard on the air end up in HTML, also inside attributes: escape quotes too.
+const _ESC = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
 function esc(s) {
   if (!s) return '';
-  const d = document.createElement('div');
-  d.textContent = s;
-  return d.innerHTML;
+  return String(s).replace(/[&<>"']/g, c => _ESC[c]);
+}
+// A value as an argument of an inline onclick="fn(...)".
+function escJs(s) {
+  return esc(JSON.stringify(String(s)));
 }
 
 // Central tooltip dictionary — human-readable explanations shown on hover
@@ -75,9 +79,9 @@ const TAG_TIP_PREFIXES = [
 function tipFor(tag) {
   if (!tag) return '';
   const k = String(tag).toLowerCase().trim();
-  if (TAG_TIPS[k]) return TAG_TIPS[k];
+  if (TAG_TIPS[k]) return T(TAG_TIPS[k]);
   for (const [prefix, tip] of TAG_TIP_PREFIXES) {
-    if (k.startsWith(prefix)) return tip;
+    if (k.startsWith(prefix)) return T(tip);
   }
   return '';
 }
@@ -152,7 +156,7 @@ async function loadConfig() {
     const r = await fetch('/api/config');
     const cfg = await r.json();
     if (!cfg.captures || !cfg.captures.length) {
-      capEl.innerHTML = '<div class="empty">no server_info.json found (server not running?)</div>';
+      capEl.innerHTML = '<div class="empty">'+T('no server_info.json found (server not running?)')+'</div>';
       return;
     }
     const STATUS_COLORS = {
@@ -168,7 +172,7 @@ async function loadConfig() {
       const statusColor = STATUS_COLORS[status] || '#888';
       let line = '<div style="margin-bottom:8px;border-left:3px solid ' + statusColor + ';padding-left:8px">';
       line += '<div><span style="color:#4fc3f7;font-weight:600">' + esc(cap.name) + '</span>';
-      line += ' <span' + tipAttr(status) + ' style="background:' + statusColor + ';color:#000;padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600;margin-left:6px;cursor:help">' + esc(status.toUpperCase()) + '</span>';
+      line += ' <span' + tipAttr(status) + ' style="background:' + statusColor + ';color:#000;padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600;margin-left:6px;cursor:help">' + esc(T(status).toUpperCase()) + '</span>';
       line += ' <span style="color:#888">' + esc(cap.device || '') + '</span></div>';
       if (cap.status_message) {
         line += '<div style="font-size:11px;color:' + statusColor + ';margin-left:12px">\u26a0 ' + esc(cap.status_message) + '</div>';
@@ -185,7 +189,7 @@ async function loadConfig() {
         line += '<div style="font-size:11px;color:#9ecbff;margin-left:12px;margin-top:2px">'
              + (icon ? icon + ' ' : '')
              + esc(cap.coverage || '')
-             + (cap.mode ? ' <span style="color:#666">\u00b7 ' + esc(cap.mode) + '</span>' : '')
+             + (cap.mode ? ' <span style="color:#666">\u00b7 ' + esc(T(cap.mode)) + '</span>' : '')
              + '</div>';
       }
 
@@ -278,7 +282,7 @@ async function loadConfig() {
         });
         if (chList.length > shown.length) {
           line += '<div style="font-size:11px;color:#666;margin-left:24px;margin-top:2px">'
-               + '\u2514 \u2026 +' + (chList.length - shown.length) + ' more</div>';
+               + '\u2514 \u2026 +' + (chList.length - shown.length) + ' ' + T('more') + '</div>';
         }
       }
 
@@ -286,11 +290,11 @@ async function loadConfig() {
       html += line;
     });
     if (cfg.started) {
-      html += '<div style="font-size:11px;color:#555;margin-top:4px">Started: ' + esc(cfg.started.replace('T', ' ').split('.')[0]) + '</div>';
+      html += '<div style="font-size:11px;color:#555;margin-top:4px">' + T('Started:') + ' ' + esc(cfg.started.replace('T', ' ').split('.')[0]) + '</div>';
     }
     capEl.innerHTML = html;
   } catch(e) {
-    capEl.innerHTML = '<div class="empty">could not load config</div>';
+    capEl.innerHTML = '<div class="empty">'+T('could not load config')+'</div>';
   }
 }
 
@@ -298,7 +302,7 @@ async function loadConfig() {
 function renderCategories(rows) {
   const tbody = document.getElementById('categories');
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="empty">waiting for detections...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty">'+T('waiting for detections...')+'</td></tr>';
     return;
   }
   tbody.innerHTML = rows.map(c => {
@@ -306,8 +310,8 @@ function renderCategories(rows) {
       const col = TYPE_COLORS[t] || '#ccc';
       return '<span style="color:'+col+';margin-right:8px">'+esc(t)+'</span>';
     }).join('');
-    return '<tr style="cursor:pointer" onclick="goToTab(\''+esc(c.id)+'\')">'
-      + '<td style="font-weight:600;color:#e0e0e0">'+esc(c.label)+'</td>'
+    return '<tr style="cursor:pointer" onclick="goToTab('+escJs(c.id)+')">'
+      + '<td style="font-weight:600;color:#e0e0e0">'+esc(T(c.label))+'</td>'
       + '<td class="num">'+c.count+'</td>'
       + '<td class="num">'+(c.uniques>0?c.uniques:'-')+'</td>'
       + '<td>'+(c.last_seen||'-')+'</td>'
@@ -328,12 +332,14 @@ function updateOverview(state) {
     gpsEl.textContent = gps.lat.toFixed(4) + ', ' + gps.lon.toFixed(4);
     gpsEl.style.color = '#4fc3f7';
   } else {
-    gpsEl.textContent = 'no fix';
+    gpsEl.textContent = T('no fix');
     gpsEl.style.color = '#888';
   }
 
   // System stats
   const sys = state.system || {};
+  // Only Linux reports these
+  document.getElementById('system-bar').hidden = !Object.values(sys).some(v => v != null);
   const cpuEl = document.getElementById('s-cpu');
   if (sys.cpu_pct != null) {
     cpuEl.textContent = sys.cpu_pct + '%';
@@ -357,12 +363,12 @@ function updateOverview(state) {
   const pwrEl = document.getElementById('s-power');
   if (sys.throttled) {
     const t = sys.throttled;
-    const names = { undervolt: 'Undervoltage', freqcap: 'Freq capped', throttle: 'Throttled', softtemp: 'Temp limit' };
+    const names = { undervolt: T('Undervoltage'), freqcap: T('Freq capped'), throttle: T('Throttled'), softtemp: T('Temp limit') };
     if (t.now && t.now.length) {
       pwrEl.textContent = t.now.map(c => names[c] || c).join(', ');
       pwrEl.style.color = '#f44336';
     } else if (t.past && t.past.length) {
-      pwrEl.textContent = t.past.map(c => names[c] || c).join(', ') + ' (since boot)';
+      pwrEl.textContent = t.past.map(c => names[c] || c).join(', ') + ' ' + T('(since boot)');
       pwrEl.style.color = '#ffeb3b';
     } else {
       pwrEl.textContent = 'OK';
@@ -415,7 +421,7 @@ function populateFilter(signals) {
 function renderLogRows(rows) {
   const tbody = document.getElementById('det-body');
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty">no detections</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="empty">'+T('no detections')+'</td></tr>';
     return;
   }
   tbody.innerHTML = rows.map(d => {
@@ -424,7 +430,7 @@ function renderLogRows(rows) {
     const hasTx = !!d.transcript;
     const detailText = hasTx ? '\u201c' + d.transcript + '\u201d' : (d.detail || '');
     const audioBtn = d.audio_file
-      ? '<button class="play-btn" onclick="playAudio(this,\''+esc(d.audio_file)+'\')">&#9654;</button>'
+      ? '<button class="play-btn" onclick="playAudio(this,'+escJs(d.audio_file)+')">&#9654;</button>'
       : '';
     const freq = (d.frequency_mhz != null) ? d.frequency_mhz.toFixed(3) : '-';
     return '<tr>'
@@ -558,12 +564,13 @@ function fmtTs(ts) {
   if (!ts) return '-';
   const parts = ts.split('T');
   if (parts.length < 2) return ts;
-  return parts[0].slice(5) + ' ' + parts[1].split('.')[0];
+  const [, month, day] = parts[0].split('-');
+  return (LANG === 'es' ? day + '/' + month : month + '-' + day) + ' ' + parts[1].split('.')[0];
 }
 
 function activeDot(active) {
   return active
-    ? '<span class="status-dot" title="Active now"></span>'
+    ? '<span class="status-dot" title="'+T('Active now')+'"></span>'
     : '<span class="status-dot off" style="opacity:0.2"></span>';
 }
 
@@ -573,10 +580,10 @@ function renderDevices() {
 
   const cardStyle = 'background:#16213e;border:1px solid #0f3460;border-radius:6px;padding:8px 14px;font-size:12px;text-align:center;min-width:80px';
   document.getElementById('dev-stats').innerHTML =
-    '<div style="'+cardStyle+'"><div style="font-size:20px;font-weight:600;color:#2196f3">'+(s.wifi_aps||0)+'</div>WiFi APs</div>'
-    + '<div style="'+cardStyle+'"><div style="font-size:20px;font-weight:600;color:#64b5f6">'+(s.wifi_clients||0)+'</div>WiFi Clients</div>'
+    '<div style="'+cardStyle+'"><div style="font-size:20px;font-weight:600;color:#2196f3">'+(s.wifi_aps||0)+'</div>'+T('WiFi APs')+'</div>'
+    + '<div style="'+cardStyle+'"><div style="font-size:20px;font-weight:600;color:#64b5f6">'+(s.wifi_clients||0)+'</div>'+T('WiFi Clients')+'</div>'
     + '<div style="'+cardStyle+'"><div style="font-size:20px;font-weight:600;color:#00bcd4">'+(s.ble||0)+'</div>BLE</div>'
-    + '<div style="'+cardStyle+'"><div style="font-size:20px;font-weight:600;color:#4caf50">'+(s.active||0)+'</div>Active</div>';
+    + '<div style="'+cardStyle+'"><div style="font-size:20px;font-weight:600;color:#4caf50">'+(s.active||0)+'</div>'+T('Active')+'</div>';
 
   renderWifiAps(activeOnly);
   renderWifiClients(activeOnly);
@@ -585,10 +592,10 @@ function renderDevices() {
 
 function renderWifiAps(activeOnly) {
   const aps = _devApplySort('wifi_aps',
-    (_devCache.wifi_aps || []).filter(a => !activeOnly || a.active));
+    (_devCache.wifi_aps || []).filter(a => (!activeOnly || a.active) && !_isHidden(a)));
   const tbody = document.getElementById('ap-body');
   if (!aps.length) {
-    tbody.innerHTML = '<tr><td colspan="9" class="empty">no APs found — run sdr.py server to collect beacon data</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" class="empty">'+T('no APs found — run sdr.py server to collect beacon data')+'</td></tr>';
     _renderPager('ap-pager', { total: 0, limit: _DEV_PAGE_SIZE, offset: 0, onChange: o => devGoToPage('wifi_aps', o) });
     return;
   }
@@ -601,23 +608,23 @@ function renderWifiAps(activeOnly) {
   pageRows.forEach((a, i) => {
     const key = a.group_key || i;
     const isExp = _devExpanded.wifi_aps.has(String(key));
-    const label = a.hidden ? '<span style="color:#888">(hidden)</span>' : esc(a.label || '');
+    const label = a.hidden ? '<span style="color:#888">'+T('(hidden)')+'</span>' : esc(a.label || '');
     const bssidCell = a.bssid_count > 1
-      ? '<span style="color:#4fc3f7">'+a.bssid_count+' radios</span>'
+      ? '<span style="color:#4fc3f7">'+a.bssid_count+' '+T('radios')+'</span>'
       : (a.bssids[0] ? esc(a.bssids[0].bssid) : '-');
     const bands = (a.bands || []).map(b => '<span title="'+esc(tipFor(b+' GHz'))+'" style="background:#0f3460;color:#9ecbff;padding:0 5px;border-radius:3px;font-size:10px;margin-right:2px;cursor:help">'+b+' GHz</span>').join('');
     const chs = (a.channels || []).join(',');
     const rssi = (a.last_rssi != null) ? a.last_rssi.toFixed(0)+' dBm' : '-';
     const borderStyle = a.active ? 'border-left:3px solid #4caf50' : '';
     const clientCount = a.client_count || 0;
-    const noClientsTip = 'No associated clients observed yet. Client detection requires capturing data/mgmt frames while tuned to the AP channel — with channel hopping this can be slow. Dwelling longer on a channel surfaces more clients.';
+    const noClientsTip = T('No associated clients observed yet. Client detection requires capturing data/mgmt frames while tuned to the AP channel — with channel hopping this can be slow. Dwelling longer on a channel surfaces more clients.');
     const clientCell = clientCount > 0
       ? '<span style="color:#4fc3f7;cursor:help" title="'+esc((a.clients||[]).join('\n'))+'">'+clientCount+'</span>'
       : '<span style="color:#555;cursor:help" title="'+esc(noClientsTip)+'">\u2014</span>';
     rows.push(
       '<tr style="cursor:pointer;'+borderStyle+'" onclick="toggleDevRow(\'wifi_aps\',\''+encodeURIComponent(String(key))+'\')">'
       + '<td>'+activeDot(a.active)+'</td>'
-      + '<td>'+label+'</td>'
+      + '<td>'+label+_marks(a)+'</td>'
       + '<td style="font-family:monospace;font-size:11px">'+bssidCell+'</td>'
       + '<td>'+bands+' <span style="color:#888;font-size:11px">'+esc(chs)+'</span></td>'
       + '<td'+tipAttr(a.crypto)+' style="font-size:11px'+(tipFor(a.crypto)?';cursor:help':'')+'">'+esc(a.crypto||'')+'</td>'
@@ -632,12 +639,12 @@ function renderWifiAps(activeOnly) {
       let detail = '<div style="padding:8px 12px;background:#0a1020;font-size:11px">';
       detail += '<div style="color:#888;margin-bottom:4px">SSIDs: ' + (a.ssids||[]).map(esc).join(', ') + '</div>';
       detail += '<table style="width:100%;margin-top:4px"><thead><tr>'
-        + '<th>BSSID</th><th>SSID</th><th class="num">Ch</th><th>Crypto</th><th>Vendor</th>'
-        + '<th class="num">RSSI</th><th class="num">Clients</th><th class="num">Beacons</th><th>Last Seen</th>'
+        + '<th>BSSID</th><th>SSID</th><th class="num">'+T('Ch')+'</th><th>'+T('Crypto')+'</th><th>'+T('Vendor')+'</th>'
+        + '<th class="num">RSSI</th><th class="num">'+T('Clients')+'</th><th class="num">'+T('Beacons')+'</th><th>'+T('Last Seen')+'</th>'
         + '</tr></thead><tbody>';
       (a.bssids||[]).forEach(b => {
         detail += '<tr><td style="font-family:monospace">'+esc(b.bssid)+'</td>'
-          + '<td>'+esc((b.ssids||[]).join(',')||'(hidden)')+'</td>'
+          + '<td>'+esc((b.ssids||[]).join(',')||T('(hidden)'))+'</td>'
           + '<td class="num">'+esc((b.channels||[]).join(','))+'</td>'
           + '<td>'+esc(b.crypto||'')+'</td>'
           + '<td style="color:#888">'+esc(b.manufacturer||'')+'</td>'
@@ -648,7 +655,7 @@ function renderWifiAps(activeOnly) {
       });
       detail += '</tbody></table>';
       if ((a.clients||[]).length) {
-        detail += '<div style="margin-top:8px"><div style="color:#4fc3f7;margin-bottom:2px">Associated clients ('+a.client_count+')</div>'
+        detail += '<div style="margin-top:8px"><div style="color:#4fc3f7;margin-bottom:2px">'+T('Associated clients')+' ('+a.client_count+')</div>'
           + '<div style="font-family:monospace;color:#ccc;column-count:3">'
           + a.clients.map(esc).join('<br>')
           + '</div></div>';
@@ -677,10 +684,10 @@ function _fmtRssi(v) {
 
 function renderWifiClients(activeOnly) {
   const items = _devApplySort('wifi_clients',
-    (_devCache.wifi_clients || []).filter(c => !activeOnly || c.active));
+    (_devCache.wifi_clients || []).filter(c => (!activeOnly || c.active) && !_isHidden(c)));
   const tbody = document.getElementById('wc-body');
   if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="9" class="empty">no clients found</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" class="empty">'+T('no clients found')+'</td></tr>';
     _renderPager('wc-pager', { total: 0, limit: _DEV_PAGE_SIZE, offset: 0, onChange: o => devGoToPage('wifi_clients', o) });
     return;
   }
@@ -697,10 +704,10 @@ function renderWifiClients(activeOnly) {
     const borderStyle = c.active ? 'border-left:3px solid #4caf50' : '';
     const rowStyle = c.sessions <= 1 ? 'opacity:0.5' : '';
 
-    let labelHtml = '<span style="color:#e0e0e0">' + esc(c.label || 'unknown') + '</span>';
+    let labelHtml = '<span style="color:#e0e0e0">' + esc(c.label || T('unknown')) + '</span>' + _marks(c);
     if (c.randomized) labelHtml += ' <span title="'+esc(tipFor('rand'))+'" style="background:#333;color:#888;padding:0 5px;border-radius:3px;font-size:10px;cursor:help">rand</span>';
     if (c.ssids && c.ssids.length) {
-      labelHtml += ' <span style="background:#1a1a2e;color:#9ecbff;padding:0 5px;border-radius:3px;font-size:10px;cursor:help" title="'+esc(tipFor('probing: x'))+'\n\n'+esc(c.ssids.join(', '))+'">probing: '+esc(c.ssids[0])+(c.ssids.length>1?' +'+(c.ssids.length-1):'')+'</span>';
+      labelHtml += ' <span style="background:#1a1a2e;color:#9ecbff;padding:0 5px;border-radius:3px;font-size:10px;cursor:help" title="'+esc(tipFor('probing: x'))+'\n\n'+esc(c.ssids.join(', '))+'">'+T('probing:')+' '+esc(c.ssids[0])+(c.ssids.length>1?' +'+(c.ssids.length-1):'')+'</span>';
     }
 
     rows.push(
@@ -719,8 +726,8 @@ function renderWifiClients(activeOnly) {
     if (isExp) {
       let detail = '<div style="padding:8px 12px;background:#0a1020;font-size:11px;display:flex;gap:24px;flex-wrap:wrap">';
       detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">MACs ('+c.mac_count+')</div><div style="font-family:monospace;color:#ccc">'+(c.macs||[]).map(esc).join('<br>')+'</div></div>';
-      detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">Probed SSIDs ('+c.ssid_count+')</div><div style="color:#9ecbff">'+(c.ssids||[]).map(esc).join('<br>')+'</div></div>';
-      detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">Fingerprint</div><div style="font-family:monospace;color:#888">'+esc(c.dev_sig||'')+'</div></div>';
+      detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">'+T('Probed SSIDs')+' ('+c.ssid_count+')</div><div style="color:#9ecbff">'+(c.ssids||[]).map(esc).join('<br>')+'</div></div>';
+      detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">'+T('Fingerprint')+'</div><div style="font-family:monospace;color:#888">'+esc(c.dev_sig||'')+'</div></div>';
       detail += '</div>';
       rows.push('<tr><td colspan="9" style="padding:0">'+detail+'</td></tr>');
     }
@@ -734,10 +741,10 @@ function renderWifiClients(activeOnly) {
 
 function renderBle(activeOnly) {
   const items = _devApplySort('ble',
-    (_devCache.ble || []).filter(d => !activeOnly || d.active));
+    (_devCache.ble || []).filter(d => (!activeOnly || d.active) && !_isHidden(d)));
   const tbody = document.getElementById('ble-body');
   if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="9" class="empty">no BLE devices found</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" class="empty">'+T('no BLE devices found')+'</td></tr>';
     _renderPager('ble-pager', { total: 0, limit: _DEV_PAGE_SIZE, offset: 0, onChange: o => devGoToPage('ble', o) });
     return;
   }
@@ -754,7 +761,7 @@ function renderBle(activeOnly) {
     const borderStyle = d.active ? 'border-left:3px solid #4caf50' : '';
     const rowStyle = d.sessions <= 1 ? 'opacity:0.5' : '';
 
-    let labelHtml = '<span style="color:#e0e0e0">' + esc(d.label || 'unknown') + '</span>';
+    let labelHtml = '<span style="color:#e0e0e0">' + esc(d.label || T('unknown')) + '</span>' + _marks(d);
     if (d.randomized) labelHtml += ' <span title="'+esc(tipFor('rand'))+'" style="background:#333;color:#888;padding:0 5px;border-radius:3px;font-size:10px;cursor:help">rand</span>';
 
     rows.push(
@@ -774,9 +781,9 @@ function renderBle(activeOnly) {
       let detail = '<div style="padding:8px 12px;background:#0a1020;font-size:11px;display:flex;gap:24px;flex-wrap:wrap">';
       detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">MACs ('+d.mac_count+')</div><div style="font-family:monospace;color:#ccc">'+(d.macs||[]).map(esc).join('<br>')+'</div></div>';
       if (d.names && d.names.length) {
-        detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">Names</div><div style="color:#9ecbff">'+(d.names||[]).map(esc).join('<br>')+'</div></div>';
+        detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">'+T('Names')+'</div><div style="color:#9ecbff">'+(d.names||[]).map(esc).join('<br>')+'</div></div>';
       }
-      detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">Fingerprint</div><div style="font-family:monospace;color:#888">'+esc(d.dev_sig||'')+'</div></div>';
+      detail += '<div><div style="color:#4fc3f7;margin-bottom:2px">'+T('Fingerprint')+'</div><div style="font-family:monospace;color:#888">'+esc(d.dev_sig||'')+'</div></div>';
       detail += '</div>';
       rows.push('<tr><td colspan="9" style="padding:0">'+detail+'</td></tr>');
     }
@@ -835,16 +842,16 @@ async function loadSessions() {
     if (!sel) return;
     // Remember current selection; reset options
     const prev = sel.value;
-    sel.innerHTML = '<option value="">LIVE</option>';
+    sel.innerHTML = '<option value="">' + T('LIVE') + '</option>';
     (data.sessions || []).forEach(s => {
       const opt = document.createElement('option');
       opt.value = String(s.id);
       const when = (s.started_at_iso || '').replace('T', ' ');
       const n = s.detection_count || 0;
-      const live = s.live ? ' (live)' : '';
+      const live = s.live ? ' ' + T('(live)') : '';
       const labelPart = s.label ? s.label : (s.kind || '');
       opt.textContent = '#' + s.id + ' ' + labelPart + live
-        + ' — ' + n + ' dets — ' + when;
+        + ' — ' + n + ' ' + T('dets') + ' — ' + when;
       sel.appendChild(opt);
     });
     // Restore prior selection if it still exists
@@ -859,18 +866,17 @@ function onSessionChange() {
   _selectedSession = sel.value || "";
   const status = document.getElementById('session-status');
   if (_selectedSession) {
-    status.textContent = 'BROWSING';
+    status.textContent = T('BROWSING');
     status.style.color = '#ff9800';
   } else {
-    status.textContent = 'LIVE';
+    status.textContent = T('LIVE');
     status.style.color = '#4caf50';
   }
   // Refresh the active category tab, if any
   const activeBtn = document.querySelector('.tab-btn.active');
   const tab = activeBtn ? activeBtn.dataset.tab : null;
-  if (tab && ['voice','drones','aircraft','vessels','keyfobs','tpms','cellular','ism','lora','pagers'].includes(tab)) {
-    loadCategory(tab);
-  }
+  if (tab === 'signals') loadCategory(_sigSubtab);
+  if (tab === 'map') loadMap();
 }
 
 // --- Signals parent tab + sub-nav ---
@@ -954,6 +960,7 @@ async function loadCategory(name) {
     if (f.channel) params.set('channel', f.channel);
     if (f.audio) params.set('audio', '1');
     if (f.transcript) params.set('transcript', '1');
+    if (_hideKnown()) params.set('known', '0');
     const r = await fetch('/api/cat/' + encodeURIComponent(name) + '?' + params);
     const data = await r.json();
     _populateFilters(name, data.filters_available || {});
@@ -988,7 +995,7 @@ function _populateFilters(name, available) {
   const typeSel = document.getElementById(name + '-filter-type');
   if (typeSel) {
     const prev = typeSel.value;
-    typeSel.innerHTML = '<option value="">All Types</option>' +
+    typeSel.innerHTML = '<option value="">' + T('All Types') + '</option>' +
       types.map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     // Preserve the user's selection even if the set of types shrinks
     // below it temporarily (e.g. an intermittent emitter drops out).
@@ -1005,7 +1012,7 @@ function _populateFilters(name, available) {
   const chSel = document.getElementById(name + '-filter-ch');
   if (chSel) {
     const prev = chSel.value;
-    chSel.innerHTML = '<option value="">All Channels</option>' +
+    chSel.innerHTML = '<option value="">' + T('All Channels') + '</option>' +
       channels.map(c => '<option value="'+esc(c)+'">'+esc(c)+'</option>').join('');
     if (prev && (channels.indexOf(prev) >= 0 || !channels.length)) {
       chSel.value = prev;
@@ -1030,7 +1037,7 @@ document.addEventListener('change', (e) => {
 
 function _emptyRow(bodyId, cols, msg) {
   const tbody = document.getElementById(bodyId);
-  if (tbody) tbody.innerHTML = '<tr><td colspan="'+cols+'" class="empty">'+esc(msg)+'</td></tr>';
+  if (tbody) tbody.innerHTML = '<tr><td colspan="'+cols+'" class="empty">'+esc(T(msg))+'</td></tr>';
 }
 
 function _fmtCoord(lat, lon) {
@@ -1047,7 +1054,7 @@ function renderVoice(rows) {
     const dur = r.duration_s != null ? (+r.duration_s).toFixed(1)+'s' : '-';
     const tx = r.transcript || '';
     const audio = r.audio_file
-      ? '<button class="play-btn" onclick="playAudio(this,\''+esc(r.audio_file)+'\')">&#9654;</button>'
+      ? '<button class="play-btn" onclick="playAudio(this,'+escJs(r.audio_file)+')">&#9654;</button>'
       : '';
     return '<tr>'
       + '<td>'+ts+'</td>'
@@ -1073,14 +1080,14 @@ function renderDrones(rows) {
     const op  = _fmtCoord(r.op_lat, r.op_lon);
     return '<tr>'
       + '<td class="sig-type" style="color:'+color+'">'+esc(r.signal_type)+'</td>'
-      + '<td style="font-family:monospace">'+esc(r.serial||r.key||'-')+'</td>'
-      + '<td>'+esc(r.ua_type||'')+'</td>'
+      + '<td style="font-family:monospace">'+esc(r.serial||r.key||'-')+_marks(r)+'</td>'
+      + '<td>'+esc(T(r.ua_type||''))+'</td>'
       + '<td>'+esc(r.protocol||'')+'</td>'
       + '<td style="font-size:11px">'+pos+'</td>'
       + '<td class="num">'+alt+'</td>'
       + '<td class="num">'+spd+'</td>'
       + '<td style="font-size:11px">'+op+'</td>'
-      + '<td style="font-size:11px">'+(r.last_seen||'-')+'</td>'
+      + '<td style="font-size:11px">'+fmtTs(r.last_seen)+'</td>'
       + '</tr>';
   }).join('');
 }
@@ -1098,9 +1105,9 @@ function renderAircraft(rows) {
     const sqStyle = r.emergency ? 'color:#f44336;font-weight:600' : '';
     const sqLabel = r.emergency ? esc(squawk) + ' <span style="color:#f44336;font-size:10px">' + esc(r.emergency) + '</span>' : esc(squawk);
     const cat = r.category || '-';
-    const ground = r.on_ground ? '<span style="color:#ff9800;font-size:10px;margin-left:4px">GND</span>' : '';
+    const ground = r.on_ground ? '<span style="color:#ff9800;font-size:10px;margin-left:4px">'+T('GND')+'</span>' : '';
     return '<tr>'
-      + '<td style="font-family:monospace">'+esc(r.icao)+'</td>'
+      + '<td style="font-family:monospace">'+esc(r.icao)+_marks(r)+'</td>'
       + '<td style="font-weight:600">'+esc(r.callsign||'-')+'</td>'
       + '<td>'+esc(cat)+ground+'</td>'
       + '<td class="num">'+alt+'</td>'
@@ -1110,7 +1117,7 @@ function renderAircraft(rows) {
       + '<td style="'+sqStyle+'">'+sqLabel+'</td>'
       + '<td style="font-size:11px">'+pos+'</td>'
       + '<td class="num">'+r.count+'</td>'
-      + '<td style="font-size:11px">'+(r.last_seen||'-')+'</td>'
+      + '<td style="font-size:11px">'+fmtTs(r.last_seen)+'</td>'
       + '</tr>';
   }).join('');
 }
@@ -1125,11 +1132,11 @@ function renderVessels(rows) {
     const dft = r.draught != null && r.draught > 0 ? r.draught.toFixed(1)+' m' : '-';
     const pos = _fmtCoord(r.latitude, r.longitude);
     return '<tr>'
-      + '<td style="font-family:monospace">'+esc(r.mmsi)+'</td>'
+      + '<td style="font-family:monospace">'+esc(r.mmsi)+_marks(r)+'</td>'
       + '<td style="font-weight:600">'+esc(r.name||'-')+'</td>'
       + '<td>'+esc(r.callsign||'-')+'</td>'
-      + '<td>'+esc(r.ship_type||'')+'</td>'
-      + '<td>'+esc(r.nav_status||'')+'</td>'
+      + '<td>'+esc(T(r.ship_type||''))+'</td>'
+      + '<td>'+esc(T(r.nav_status||''))+'</td>'
       + '<td>'+esc(r.destination||'-')+'</td>'
       + '<td class="num">'+spd+'</td>'
       + '<td class="num">'+crs+'</td>'
@@ -1137,7 +1144,7 @@ function renderVessels(rows) {
       + '<td class="num">'+dft+'</td>'
       + '<td style="font-size:11px">'+pos+'</td>'
       + '<td class="num">'+r.count+'</td>'
-      + '<td style="font-size:11px">'+(r.last_seen||'-')+'</td>'
+      + '<td style="font-size:11px">'+fmtTs(r.last_seen)+'</td>'
       + '</tr>';
   }).join('');
 }
@@ -1147,12 +1154,12 @@ function renderKeyfobs(rows) {
   if (!rows.length) { _emptyRow('keyfobs-body', 6, 'no keyfob detections yet'); return; }
   tbody.innerHTML = rows.map(r => {
     return '<tr>'
-      + '<td style="font-family:monospace">'+esc(r.id)+'</td>'
+      + '<td style="font-family:monospace">'+esc(r.id)+_marks(r)+'</td>'
       + '<td>'+esc(r.protocol||'')+'</td>'
       + '<td class="num">'+(r.frequency_mhz ? r.frequency_mhz.toFixed(3) : '-')+'</td>'
       + '<td class="num">'+(r.snr_db != null ? r.snr_db+' dB' : '-')+'</td>'
       + '<td class="num">'+r.count+'</td>'
-      + '<td style="font-size:11px">'+(r.last_seen||'-')+'</td>'
+      + '<td style="font-size:11px">'+fmtTs(r.last_seen)+'</td>'
       + '</tr>';
   }).join('');
 }
@@ -1164,13 +1171,13 @@ function renderTpms(rows) {
     const pressure = r.pressure_kpa != null ? r.pressure_kpa.toFixed(0)+' kPa' : '-';
     const temp     = r.temperature_c != null ? r.temperature_c.toFixed(0)+' \u00b0C' : '-';
     return '<tr>'
-      + '<td style="font-family:monospace">'+esc(r.id)+'</td>'
+      + '<td style="font-family:monospace">'+esc(r.id)+_marks(r)+'</td>'
       + '<td>'+esc(r.protocol||'')+'</td>'
       + '<td class="num">'+(r.frequency_mhz ? r.frequency_mhz.toFixed(3) : '-')+'</td>'
       + '<td class="num">'+pressure+'</td>'
       + '<td class="num">'+temp+'</td>'
       + '<td class="num">'+r.count+'</td>'
-      + '<td style="font-size:11px">'+(r.last_seen||'-')+'</td>'
+      + '<td style="font-size:11px">'+fmtTs(r.last_seen)+'</td>'
       + '</tr>';
   }).join('');
 }
@@ -1186,7 +1193,7 @@ function renderCellular(rows) {
       + '<td class="num">'+(r.frequency_mhz ? r.frequency_mhz.toFixed(3) : '-')+'</td>'
       + '<td class="num">'+r.count+'</td>'
       + '<td class="num">'+(r.last_snr != null ? r.last_snr+' dB' : '-')+'</td>'
-      + '<td style="font-size:11px">'+(r.last_seen||'-')+'</td>'
+      + '<td style="font-size:11px">'+fmtTs(r.last_seen)+'</td>'
       + '</tr>';
   }).join('');
 }
@@ -1201,7 +1208,7 @@ function _renderSignalRows(tbodyId, rows, emptyMsg) {
     return '<tr>'
       + '<td>'+ts+'</td>'
       + '<td class="sig-type" style="color:'+color+'">'+esc(r.signal_type)+'</td>'
-      + '<td>'+esc(r.channel||'-')+'</td>'
+      + '<td>'+esc(r.channel||'-')+_marks(r)+'</td>'
       + '<td class="num">'+(r.frequency_mhz ? r.frequency_mhz.toFixed(3) : '-')+'</td>'
       + '<td class="num">'+(r.snr_db != null ? r.snr_db+' dB' : '-')+'</td>'
       + '<td>'+esc(info)+'</td>'
@@ -1223,9 +1230,9 @@ function renderMeshtastic(rows) {
     const typeColors = {Position:'#4caf50', Telemetry:'#ff9800', Node:'#9e9e9e'};
     const color = typeColors[r.subtype] || '#ccc';
     return '<tr>'
-      + '<td style="font-size:11px">'+(r.timestamp||'-')+'</td>'
-      + '<td><span style="color:'+color+';font-weight:600">'+esc(r.subtype||'')+'</span></td>'
-      + '<td style="font-weight:600">'+esc(r.node_name||'-')+'</td>'
+      + '<td style="font-size:11px">'+fmtTs(r.timestamp)+'</td>'
+      + '<td><span style="color:'+color+';font-weight:600">'+esc(T(r.subtype||''))+'</span></td>'
+      + '<td style="font-weight:600">'+esc(r.node_name||'-')+_marks(r)+'</td>'
       + '<td style="font-family:monospace;font-size:11px">'+esc(r.node_id||'')+'</td>'
       + '<td>'+esc(r.detail||'')+'</td>'
       + '<td class="num">'+snr+'</td>'
@@ -1242,9 +1249,7 @@ function renderJamming(rows) {
   if (!tbody) return;
   if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="9" class="empty">'
-      + 'no jamming detected. Live mode: <code>sdr.py jammer</code>. '
-      + 'Post-hoc inference over existing logs: '
-      + '<code>sdr.py jammer-detect output/*.db</code>.'
+      + T('no jamming detected. Live mode: <code>sdr.py jammer</code>. Post-hoc inference over existing logs: <code>sdr.py jammer-detect output/*.db</code>.')
       + '</td></tr>';
     return;
   }
@@ -1266,14 +1271,14 @@ function renderJamming(rows) {
     const isInferred = r.source === 'inferred';
     const srcColor = isInferred ? '#ff9800' : '#4caf50';
     const srcTitle = isInferred
-      ? 'Inferred from stored noise_floor_db by jammer-detect (no flatness available)'
-      : 'Live from sdr.py jammer with spectral flatness verification';
+      ? T('Inferred from stored noise_floor_db by jammer-detect (no flatness available)')
+      : T('Live from sdr.py jammer with spectral flatness verification');
     const srcBadge = '<span title="' + srcTitle
       + '" style="padding:1px 5px;border-radius:3px;color:#fff;'
       + 'background:' + srcColor + ';font-size:10px">'
-      + esc(r.source || 'scanner') + '</span>';
+      + esc(T(r.source || 'scanner')) + '</span>';
     const dur = r.duration_s != null
-      ? (r.ongoing ? 'ongoing' : r.duration_s.toFixed(0))
+      ? (r.ongoing ? T('ongoing') : r.duration_s.toFixed(0))
       : '';
     return '<tr>'
       + '<td style="font-size:11px;color:#888">' + esc(ts) + '</td>'
@@ -1295,9 +1300,7 @@ function renderRogue(rows) {
   if (!tbody) return;
   if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="7" class="empty">'
-      + 'no rogue-AP activity detected. Requires the WiFi monitor-mode '
-      + 'adapter and the <code>deauth</code> / <code>evil_twin</code> '
-      + 'parsers enabled on a <code>wifi</code> capture.'
+      + T('no rogue-AP activity detected. Requires the WiFi monitor-mode adapter and the <code>deauth</code> / <code>evil_twin</code> parsers enabled on a <code>wifi</code> capture.')
       + '</td></tr>';
     return;
   }
@@ -1376,7 +1379,7 @@ function fpvToggleStream() {
     img.src = '/api/fpv/stream';
     img.style.display = '';
     empty.style.display = 'none';
-    document.getElementById('fpv-info').textContent = 'STREAMING';
+    document.getElementById('fpv-info').textContent = T('STREAMING');
   } else {
     img.src = '';
     img.style.display = 'none';
@@ -1471,13 +1474,15 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     }
     if (btn.dataset.tab === 'correlations') { loadCorrelations(); loadCrossNodeWitnesses(); }
     if (btn.dataset.tab === 'agents') fetchAgents();
+    if (btn.dataset.tab === 'alerts') loadAlertsTab();
+    if (btn.dataset.tab === 'known') loadKnownTab();
     if (btn.dataset.tab === 'signals') loadCategory(_sigSubtab);
   });
 });
 
 // Category names resolve into the Signals parent + a sub-tab switch.
 // Everything else is a plain top-tab click.
-const _SIGNAL_CATEGORIES = ['voice','drones','aircraft','vessels','keyfobs','tpms','cellular','ism','lora','meshtastic','pagers'];
+const _SIGNAL_CATEGORIES = ['voice','drones','aircraft','vessels','keyfobs','tpms','cellular','ism','lora','meshtastic','pagers','jamming','rogue'];
 
 function goToTab(name) {
   if (_SIGNAL_CATEGORIES.includes(name)) {
@@ -1526,14 +1531,14 @@ function renderCorrPairs(pairs) {
   const tbody = document.getElementById('corr-body');
   if (!pairs.length) {
     tbody.innerHTML = '<tr><td colspan="7" class="empty">'
-      + esc(_corrEmptyNote || 'no correlated pairs yet — run the server for a few minutes to accumulate co-occurrences')
+      + esc(T(_corrEmptyNote || 'no correlated pairs yet — run the server for a few minutes to accumulate co-occurrences'))
       + '</td></tr>';
     return;
   }
   tbody.innerHTML = pairs.map(p => {
     const ratioColor = p.ratio >= 0.9 ? '#4caf50' : p.ratio >= 0.7 ? '#ffeb3b' : '#e0e0e0';
     const xBadge = p.cross_transport
-      ? '<span style="background:#0f3460;color:#9ecbff;padding:0 5px;border-radius:3px;font-size:10px" title="Correlated across different signal types (e.g. WiFi + BLE)">cross</span>'
+      ? '<span style="background:#0f3460;color:#9ecbff;padding:0 5px;border-radius:3px;font-size:10px" title="'+T('Correlated across different signal types (e.g. WiFi + BLE)')+'">'+T('cross')+'</span>'
       : '';
     return '<tr>'
       + '<td style="font-family:monospace;font-size:11px">' + esc(p.device_a) + '</td>'
@@ -1555,9 +1560,8 @@ function renderCorrelations(data) {
 
   const summary = document.getElementById('corr-summary');
   if (summary) {
-    summary.textContent = `${pairs.length} pair${pairs.length === 1 ? '' : 's'} · `
-      + `${clusters.length} cluster${clusters.length === 1 ? '' : 's'} · `
-      + `${total} device${total === 1 ? '' : 's'} · last ${ts}`;
+    summary.textContent = T('{p} pairs · {c} clusters · {d} devices · last {ts}',
+      {p: pairs.length, c: clusters.length, d: total, ts});
   }
 
   _corrEmptyNote = data.note || '';
@@ -1569,7 +1573,7 @@ function renderCorrelations(data) {
   } else {
     clustEl.innerHTML = clusters.map((c, i) =>
       '<div style="padding:6px 0;border-bottom:1px solid #0f3460">'
-      + '<div style="color:#4fc3f7;font-weight:600;font-size:11px;margin-bottom:4px">Cluster ' + (i + 1) + ' (' + c.length + ' devices)</div>'
+      + '<div style="color:#4fc3f7;font-weight:600;font-size:11px;margin-bottom:4px">' + T('Cluster {n} ({d} devices)', {n: i + 1, d: c.length}) + '</div>'
       + '<div style="font-family:monospace;font-size:11px;color:#ccc">'
       + c.map(esc).join('<br>')
       + '</div></div>'
@@ -1596,12 +1600,12 @@ function _renderWitnessRows(rows, window_s) {
   const summary = document.getElementById('witness-summary');
   if (summary) {
     summary.textContent = rows.length
-      ? `${rows.length} emitter${rows.length === 1 ? '' : 's'} witnessed by 2+ nodes in the last ${window_s | 0}s`
-      : `no emitters witnessed by 2+ nodes in the last ${window_s | 0}s`;
+      ? T('{n} emitters witnessed by 2+ nodes in the last {s}s', {n: rows.length, s: window_s | 0})
+      : T('no emitters witnessed by 2+ nodes in the last {s}s', {s: window_s | 0});
   }
   if (!tbody) return;
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty">no cross-node witnesses in this window — widen the window, or run another node pointed at the same band</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="empty">'+T('no cross-node witnesses in this window — widen the window, or run another node pointed at the same band')+'</td></tr>';
     return;
   }
   tbody.innerHTML = rows.map(w => {
@@ -1658,6 +1662,7 @@ const _mapLayers = {
   operators:      null,
   meshtastic:     null,
   triangulations: null,
+  zones:          null,
 };
 const _MAP_COLORS = {
   aircraft:       '#2196f3',
@@ -1666,6 +1671,7 @@ const _MAP_COLORS = {
   operators:      '#ff9800',
   meshtastic:     '#ab47bc',
   triangulations: '#e91e63',
+  zones:          '#ffd54f',
 };
 
 // Source-based layers: one per detection source (server + each agent).
@@ -1827,7 +1833,7 @@ function _triangulationMarker(lat, lon, color, popup) {
 function _drawTriangulation(t) {
   const color = _MAP_COLORS.triangulations;
   const calFrac = t.num_nodes ? (t.cal_applied_count || 0) / t.num_nodes : 0;
-  const calFlag = calFrac >= 0.5 ? 'calibrated' : (calFrac > 0 ? 'partial calibration' : 'uncalibrated');
+  const calFlag = T(calFrac >= 0.5 ? 'calibrated' : (calFrac > 0 ? 'partial calibration' : 'uncalibrated'));
   const obsLines = (t.observations || []).slice(0, 6).map(o =>
     '&nbsp;&nbsp;' + esc(o.node) + ': '
     + (o.power_db != null ? o.power_db.toFixed(1) + ' dB' : '?')
@@ -1835,7 +1841,7 @@ function _drawTriangulation(t) {
   ).join('<br>');
   const popup = '<b>' + esc(t.signal_type) + ' · ' + esc(t.key || '?') + '</b><br>'
     + (t.freq_mhz ? t.freq_mhz.toFixed(4) + ' MHz<br>' : '')
-    + 'Fix: ' + t.num_nodes + ' nodes · ±' + t.error_m + ' m<br>'
+    + T('Fix:') + ' ' + t.num_nodes + ' ' + T('nodes') + ' · ±' + t.error_m + ' m<br>'
     + '<span style="color:#888;font-size:11px">' + esc(t.method) + ' · ' + calFlag + '</span><br>'
     + (obsLines ? '<br><div style="font-size:11px">' + obsLines + '</div>' : '')
     + '<br><span style="color:#888; font-size:10px">' + esc(t.timestamp || '') + '</span>';
@@ -1886,6 +1892,8 @@ async function loadMap() {
   const params = [];
   if (_selectedSession) params.push('session=' + encodeURIComponent(_selectedSession));
   if (windowHours != null) params.push('window=' + windowHours);
+  if (_hideKnown()) params.push('known=0');
+  params.push('limit=500');
   const qs = params.length ? '?' + params.join('&') : '';
   const tabs = ['aircraft', 'vessels', 'drones', 'meshtastic'];
   try {
@@ -1959,7 +1967,7 @@ function _renderSourcesPanel() {
   const ids = Object.keys(_mapSources).sort((a, b) =>
     (a === 'server' ? -1 : b === 'server' ? 1 : a.localeCompare(b)));
   if (!ids.length) {
-    el.innerHTML = '<div class="empty">no sources yet</div>';
+    el.innerHTML = '<div class="empty">'+T('no sources yet')+'</div>';
     return;
   }
   el.innerHTML = ids.map(id => {
@@ -1969,20 +1977,20 @@ function _renderSourcesPanel() {
     const latestTxt = latest
       ? esc(latest.signal_type) + ' · SNR '
         + (latest.snr_db != null ? latest.snr_db.toFixed(0) + ' dB' : '?')
-      : '<span style="color:#666">no detections</span>';
+      : '<span style="color:#666">' + T('no detections') + '</span>';
     const posTxt = hasPos
       ? s.position.lat.toFixed(4) + ', ' + s.position.lon.toFixed(4)
         + (s.position_source === 'manual'
-          ? ' <span style="color:#888">📌 pinned</span>' : '')
-      : '<span style="color:#666">no position</span>';
+          ? ' <span style="color:#888">📌 ' + T('pinned') + '</span>' : '')
+      : '<span style="color:#666">' + T('no position') + '</span>';
     return `<label style="display:flex; align-items:flex-start; gap:6px; padding:4px; cursor:pointer;">
       <input type="checkbox" data-src="${esc(id)}" ${s.enabled ? 'checked' : ''} style="margin-top:2px;">
       <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${s.color}; margin-top:4px; flex-shrink:0;"></span>
       <span style="flex:1; min-width:0;">
-        <div style="font-weight:600">${esc(s.label)}</div>
+        <div style="font-weight:600">${esc(T(s.label))}</div>
         <div style="color:#888; font-size:11px">${latestTxt}</div>
         <div style="color:#666; font-size:10px; font-family:monospace">${posTxt}</div>
-        <div style="color:#666; font-size:10px">${(s.detections || []).length} recent</div>
+        <div style="color:#666; font-size:10px">${(s.detections || []).length} ${T('recent')}</div>
       </span>
     </label>`;
   }).join('');
@@ -2001,10 +2009,10 @@ function _renderSourcesPanel() {
 function _relTime(ts_epoch) {
   if (!ts_epoch) return '';
   const secs = Math.max(0, (Date.now() / 1000) - ts_epoch);
-  if (secs < 60) return Math.floor(secs) + 's ago';
-  if (secs < 3600) return Math.floor(secs / 60) + 'm ago';
-  if (secs < 86400) return Math.floor(secs / 3600) + 'h ago';
-  return Math.floor(secs / 86400) + 'd ago';
+  if (secs < 60) return T('{t} ago', {t: Math.floor(secs) + 's'});
+  if (secs < 3600) return T('{t} ago', {t: Math.floor(secs / 60) + 'm'});
+  if (secs < 86400) return T('{t} ago', {t: Math.floor(secs / 3600) + 'h'});
+  return T('{t} ago', {t: Math.floor(secs / 86400) + 'd'});
 }
 
 function _renderTriangulationsPanel(triangulations) {
@@ -2012,7 +2020,7 @@ function _renderTriangulationsPanel(triangulations) {
   if (!el) return;
   if (!triangulations.length) {
     el.innerHTML = '<div class="empty" style="color:#666;font-size:11px">'
-      + 'no recent fixes (2+ nodes must hear the same emitter within ~5 s)'
+      + T('no recent fixes (2+ nodes must hear the same emitter within ~5 s)')
       + '</div>';
     return;
   }
@@ -2033,7 +2041,7 @@ function _renderTriangulationsPanel(triangulations) {
           ${calIcon ? ' ' + calIcon : ''}</span>
       </div>
       <div style="color:#888;font-size:11px">
-        ±${t.error_m}&nbsp;m · ${t.num_nodes} nodes · ${_relTime(t.ts_epoch)}
+        ±${t.error_m}&nbsp;m · ${t.num_nodes} ${T('nodes')} · ${_relTime(t.ts_epoch)}
       </div>
       <div style="color:#666;font-size:10px;font-family:monospace">
         ${esc(nodesTxt)}${freqTxt ? ' · ' + freqTxt : ''}
@@ -2101,7 +2109,7 @@ async function _unpinSource(id) {
     s.position = prev;
     s.position_source = prevSource;
     _drawSources();
-    alert('Failed to unpin ' + id + ': ' + err);
+    alert(T('Failed to unpin {id}: {err}', {id, err}));
   }
 }
 
@@ -2136,14 +2144,14 @@ function _drawSources() {
       draggable: true,
       icon: _sourceDivIcon(s.color, isManual),
     })
-      .bindPopup('<b>' + esc(s.label) + '</b><br>'
-        + (s.detections || []).length + ' recent detections'
+      .bindPopup('<b>' + esc(T(s.label)) + '</b><br>'
+        + (s.detections || []).length + ' ' + T('recent detections')
         + (isManual
-            ? '<br><span style="color:#888;font-size:11px">manually positioned · drag to adjust</span>'
+            ? '<br><span style="color:#888;font-size:11px">' + T('manually positioned · drag to adjust') + '</span>'
               + '<br><a href="#" class="js-unpin" data-source-id="' + esc(id) + '"'
-              + ' style="font-size:11px;color:#e91e63">Unpin (revert to auto position)</a>'
-            : '<br><span style="color:#888;font-size:11px">drag to pin position</span>'))
-      .bindTooltip(s.label, {permanent: true, direction: 'top', offset: [0, -10]})
+              + ' style="font-size:11px;color:#e91e63">' + T('Unpin (revert to auto position)') + '</a>'
+            : '<br><span style="color:#888;font-size:11px">' + T('drag to pin position') + '</span>'))
+      .bindTooltip(esc(T(s.label)), {permanent: true, direction: 'top', offset: [0, -10]})
       .addTo(s.markerLayer);
     // Optimistic drag handling: update state + redraw immediately so the
     // next 3s refresh doesn't flicker the marker back, then POST. Revert
@@ -2161,7 +2169,7 @@ function _drawSources() {
         s.position = prev;
         s.position_source = prevSource;
         _drawSources();
-        alert('Failed to save position for ' + id + ': ' + err);
+        alert(T('Failed to save position for {id}: {err}', {id, err}));
       }
     });
     // One uncertainty ring per recent detection. Uses calibrated RSSI
@@ -2171,14 +2179,14 @@ function _drawSources() {
       const info = _ringRadius(d);
       if (info == null) return;
       const rssiLine = d.cal_applied && d.power_db_cal != null
-        ? 'RSSI ' + d.power_db_cal.toFixed(1) + ' dBm (calibrated)'
+        ? 'RSSI ' + d.power_db_cal.toFixed(1) + ' dBm ' + T('(calibrated)')
         : 'SNR ' + (d.snr_db != null ? d.snr_db.toFixed(1) + ' dB' : '?');
-      const popup = `<b>${esc(s.label)} · ${esc(d.signal_type || '')}</b><br>`
+      const popup = `<b>${esc(T(s.label))} · ${esc(d.signal_type || '')}</b><br>`
         + (d.channel ? esc(d.channel) + '<br>' : '')
         + (d.freq_mhz ? d.freq_mhz.toFixed(4) + ' MHz<br>' : '')
         + rssiLine + '<br>'
         + '~' + info.r.toFixed(0) + ' m'
-        + (info.calibrated ? '' : ' (uncalibrated estimate)') + '<br>'
+        + (info.calibrated ? '' : ' ' + T('(uncalibrated estimate)')) + '<br>'
         + '<span style="color:#888; font-size:10px">' + esc(d.timestamp || '') + '</span>';
       L.circle([lat, lon], {
         radius: info.r, color: s.color, fillColor: s.color, fillOpacity: 0.05, weight: 1,
@@ -2188,7 +2196,15 @@ function _drawSources() {
   return bounds;
 }
 
+// The map is redrawn every few seconds, which closes the open popup: this
+// finds what it was about, to open it again on the new marker.
+function _popupKey(popup) {
+  const m = popup && /data-key="([^"]*)"/.exec(popup.getContent());
+  return m && m[1];
+}
+
 function _renderMap(data) {
+  const openKey = _map._popup && _map._popup.isOpen() ? _popupKey(_map._popup) : null;
   for (const k of Object.keys(_mapLayers)) {
     if (_mapLayers[k]) _mapLayers[k].clearLayers();
   }
@@ -2197,7 +2213,7 @@ function _renderMap(data) {
 
   (data.aircraft || []).forEach(a => {
     if (a.latitude == null || a.longitude == null) return;
-    const popup = '<b>' + esc(a.callsign || a.icao) + '</b><br>'
+    const popup = _popupName(a, a.callsign || a.icao)
       + esc(a.icao) + (a.category ? ' &middot; ' + esc(a.category) : '') + '<br>'
       + (a.altitude_ft != null ? a.altitude_ft + ' ft' : '-') + '<br>'
       + (a.speed_kt != null ? a.speed_kt.toFixed(0) + ' kt' : '') + ' '
@@ -2205,7 +2221,7 @@ function _renderMap(data) {
       + (a.vertical_rate != null ? '<br>' + (a.vertical_rate >= 0 ? '+' : '') + a.vertical_rate + ' fpm' : '')
       + (a.squawk ? '<br>Squawk ' + esc(a.squawk) : '')
       + (a.emergency ? '<br><b style="color:#f44336">' + esc(a.emergency) + '</b>' : '')
-      + (a.on_ground ? '<br><span style="color:#ff9800">On ground</span>' : '');
+      + (a.on_ground ? '<br><span style="color:#ff9800">' + T('On ground') + '</span>' : '');
     _planeMarker(a.latitude, a.longitude, _MAP_COLORS.aircraft, a.heading, popup)
       .addTo(_mapLayers.aircraft);
     bounds.push([a.latitude, a.longitude]);
@@ -2214,14 +2230,14 @@ function _renderMap(data) {
 
   (data.vessels || []).forEach(v => {
     if (v.latitude == null || v.longitude == null) return;
-    const popup = '<b>' + esc(v.name || v.mmsi) + '</b>'
-      + (v.callsign ? ' (' + esc(v.callsign) + ')' : '') + '<br>'
+    const popup = _popupName(v, v.name || v.mmsi)
+      + (v.callsign ? esc(v.callsign) + '<br>' : '')
       + 'MMSI ' + esc(v.mmsi) + (v.imo ? ' &middot; IMO ' + esc(v.imo) : '') + '<br>'
-      + (v.ship_type ? esc(v.ship_type) : '') + (v.nav_status ? ' &middot; ' + esc(v.nav_status) : '') + '<br>'
+      + (v.ship_type ? esc(T(v.ship_type)) : '') + (v.nav_status ? ' &middot; ' + esc(T(v.nav_status)) : '') + '<br>'
       + (v.speed_kn != null ? v.speed_kn.toFixed(1) + ' kn' : '-') + ' '
       + (v.course != null ? v.course.toFixed(0) + '&deg;' : '')
-      + (v.destination ? '<br>Dest: ' + esc(v.destination) : '')
-      + (v.draught != null && v.draught > 0 ? '<br>Draught: ' + v.draught.toFixed(1) + ' m' : '');
+      + (v.destination ? '<br>' + T('Dest:') + ' ' + esc(v.destination) : '')
+      + (v.draught != null && v.draught > 0 ? '<br>' + T('Draught:') + ' ' + v.draught.toFixed(1) + ' m' : '');
     _mapMarker(v.latitude, v.longitude, _MAP_COLORS.vessels, popup)
       .addTo(_mapLayers.vessels);
     bounds.push([v.latitude, v.longitude]);
@@ -2230,8 +2246,8 @@ function _renderMap(data) {
 
   (data.drones || []).forEach(d => {
     if (d.last_lat != null && d.last_lon != null) {
-      const popup = '<b>' + esc(d.serial || d.key) + '</b><br>'
-        + esc(d.ua_type || d.signal_type) + '<br>'
+      const popup = _popupName(d, d.serial || d.key)
+        + esc(T(d.ua_type || d.signal_type)) + '<br>'
         + (d.altitude_m != null ? d.altitude_m.toFixed(0) + ' m' : '-') + '<br>'
         + (d.speed_ms != null ? d.speed_ms.toFixed(1) + ' m/s' : '');
       _mapMarker(d.last_lat, d.last_lon, _MAP_COLORS.drones, popup)
@@ -2240,7 +2256,7 @@ function _renderMap(data) {
       positioned++;
     }
     if (d.op_lat != null && d.op_lon != null) {
-      const popup = '<b>Operator</b><br>' + esc(d.serial || d.key);
+      const popup = '<b>' + T('Operator') + '</b><br>' + esc(d.known || d.serial || d.key);
       _mapMarker(d.op_lat, d.op_lon, _MAP_COLORS.operators, popup)
         .addTo(_mapLayers.operators);
       bounds.push([d.op_lat, d.op_lon]);
@@ -2258,11 +2274,11 @@ function _renderMap(data) {
     if (!prev || m.timestamp > prev.timestamp) meshNodes[id] = m;
   });
   Object.values(meshNodes).forEach(m => {
-    const popup = '<b>' + esc(m.node_name || m.node_id) + '</b><br>'
+    const popup = _popupName(m, m.node_name || m.node_id)
       + '<span style="font-family:monospace;font-size:11px">' + esc(m.node_id || '') + '</span><br>'
-      + esc(m.subtype || '') + '<br>'
+      + esc(T(m.subtype || '')) + '<br>'
       + (m.snr != null ? 'SNR ' + m.snr.toFixed(1) + ' dB' : '')
-      + (m.hops != null ? ' · ' + m.hops + ' hop(s)' : '')
+      + (m.hops != null ? ' · ' + m.hops + ' ' + T('hop(s)') : '')
       + (m.detail ? '<br>' + esc(m.detail) : '');
     _mapMarker(m.latitude, m.longitude, _MAP_COLORS.meshtastic, popup)
       .addTo(_mapLayers.meshtastic);
@@ -2270,6 +2286,9 @@ function _renderMap(data) {
     positioned++;
   });
   const meshCount = Object.keys(meshNodes).length;
+  // The operator comes as a row of its own
+  const droneCount = (data.drones || []).filter(d => d.signal_type !== 'RemoteID-operator').length;
+  _drawZones();
 
   // Sources (server + agents): side panel + node markers + uncertainty rings
   _syncSourcesState(data.sources || []);
@@ -2290,17 +2309,25 @@ function _renderMap(data) {
   _renderTriangulationsPanel(data.triangulations || []);
   const triCount = (data.triangulations || []).length;
 
+  if (openKey) {
+    Object.values(_mapLayers).forEach(g => g.eachLayer(m => {
+      if (_popupKey(m.getPopup && m.getPopup()) !== openKey) return;
+      m.getPopup().options.autoPan = false;
+      m.openPopup();
+    }));
+  }
+
   // Summary line
   const el = document.getElementById('map-summary');
   if (el) {
     el.textContent = positioned + sourceCount > 0
-      ? positioned + ' position(s) on map (' + (data.aircraft.length) + ' aircraft, '
-          + (data.vessels.length) + ' vessels, ' + (data.drones.length) + ' drones'
-          + (meshCount > 0 ? ', ' + meshCount + ' mesh nodes' : '')
-          + (sourceCount > 0 ? ', ' + sourceCount + ' source(s)' : '')
-          + (triCount > 0 ? ', ' + triCount + ' triangulation(s)' : '')
+      ? T('{n} positions on the map', {n: positioned}) + ' ('
+          + [[data.aircraft.length, T('aircraft')], [data.vessels.length, T('vessels')],
+             [droneCount, T('drones')], [meshCount, T('mesh nodes')],
+             [sourceCount, T('sources')], [triCount, T('triangulations')]]
+            .filter(([n]) => n > 0).map(([n, what]) => what + ': ' + n).join(', ')
           + ')'
-      : 'no GPS positions in the current session — run a capture with GPS, or wait for RemoteID / ADS-B / AIS';
+      : T('no GPS positions in the current session — run a capture with GPS, or wait for RemoteID / ADS-B / AIS');
   }
 
   // On first load, fit to data if we have any. maxZoom 19 (OSM ceiling) so
@@ -2318,6 +2345,7 @@ function mapFitAll() {
   for (const g of Object.values(_mapLayers)) {
     if (!g) continue;
     g.eachLayer(m => {
+      if (m.getRadius && m.getRadius() > 100) return;   // zone and error circles
       const ll = m.getLatLng();
       bounds.push([ll.lat, ll.lng]);
     });
@@ -2335,14 +2363,14 @@ let _calPollTimer = null;
 async function runCalibration() {
   const btn = document.getElementById('cal-run-btn');
   const statusEl = document.getElementById('map-calibration-status');
-  if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
-  if (statusEl) statusEl.textContent = 'starting…';
+  if (btn) { btn.disabled = true; btn.textContent = T('Running…'); }
+  if (statusEl) statusEl.textContent = T('starting…');
   try {
     const res = await fetch('/api/calibrate/run', {method: 'POST'});
     if (!res.ok) throw new Error('HTTP ' + res.status);
   } catch (e) {
-    if (statusEl) statusEl.textContent = 'failed to start: ' + e;
-    if (btn) { btn.disabled = false; btn.textContent = 'Run'; }
+    if (statusEl) statusEl.textContent = T('failed to start:') + ' ' + e;
+    if (btn) { btn.disabled = false; btn.textContent = T('Run'); }
     return;
   }
   if (_calPollTimer) clearInterval(_calPollTimer);
@@ -2359,17 +2387,17 @@ async function _pollCalStatus() {
     s = await res.json();
   } catch (e) {
     // Server may be mid-restart; keep polling
-    if (statusEl) statusEl.textContent = 'server restarting…';
+    if (statusEl) statusEl.textContent = T('server restarting…');
     return;
   }
   if (statusEl) {
     const stamp = s.ts ? new Date(s.ts * 1000).toLocaleTimeString() : '';
-    statusEl.textContent = (s.ok === false ? '❌ ' : '') + (s.step || 'idle')
-      + (s.message ? ' — ' + s.message : '') + (stamp ? '  (' + stamp + ')' : '');
+    statusEl.textContent = (s.ok === false ? '❌ ' : '') + T(s.step || 'idle')
+      + (s.message ? ' — ' + T(s.message) : '') + (stamp ? '  (' + stamp + ')' : '');
   }
   if (s.done) {
     if (_calPollTimer) { clearInterval(_calPollTimer); _calPollTimer = null; }
-    if (btn) { btn.disabled = false; btn.textContent = 'Run'; }
+    if (btn) { btn.disabled = false; btn.textContent = T('Run'); }
     _refreshCalOffsets();
   }
 }
@@ -2383,15 +2411,15 @@ async function _refreshCalOffsets() {
     const samples = data.samples || [];
     const offsets = data.offsets || [];
     if (!samples.length && !offsets.length) {
-      body.textContent = 'no samples yet';
+      body.textContent = T('no samples yet');
       return;
     }
     let html = '';
     if (samples.length) {
-      html += '<div style="margin-bottom:6px;font-weight:500">samples</div>';
+      html += '<div style="margin-bottom:6px;font-weight:500">' + T('samples') + '</div>';
       html += '<table style="width:100%;border-collapse:collapse;font-size:11px">';
-      html += '<tr style="color:#888"><td>node</td><td style="text-align:right">n</td>'
-            + '<td style="text-align:right">μ offset</td><td style="text-align:right">μ dist</td></tr>';
+      html += '<tr style="color:#888"><td>' + T('node') + '</td><td style="text-align:right">n</td>'
+            + '<td style="text-align:right">' + T('mean offset') + '</td><td style="text-align:right">' + T('mean dist') + '</td></tr>';
       for (const s of samples) {
         html += `<tr><td>${esc(s.node)}</td><td style="text-align:right">${s.n}</td>`
               + `<td style="text-align:right">${s.mean_offset_db}dB</td>`
@@ -2400,10 +2428,10 @@ async function _refreshCalOffsets() {
       html += '</table>';
     }
     if (offsets.length) {
-      html += '<div style="margin:8px 0 4px;font-weight:500">solved offsets</div>';
+      html += '<div style="margin:8px 0 4px;font-weight:500">' + T('solved offsets') + '</div>';
       html += '<table style="width:100%;border-collapse:collapse;font-size:11px">';
-      html += '<tr style="color:#888"><td>node</td><td>band</td>'
-            + '<td style="text-align:right">offset</td><td style="text-align:right">±</td></tr>';
+      html += '<tr style="color:#888"><td>' + T('node') + '</td><td>' + T('band') + '</td>'
+            + '<td style="text-align:right">' + T('offset') + '</td><td style="text-align:right">±</td></tr>';
       for (const o of offsets) {
         html += `<tr><td>${esc(o.node)}</td><td>${esc(o.band)}</td>`
               + `<td style="text-align:right">${o.offset_db}dB</td>`
@@ -2412,11 +2440,11 @@ async function _refreshCalOffsets() {
       html += '</table>';
     } else if (samples.length) {
       html += '<div style="color:#888;font-size:11px;margin-top:4px">'
-            + 'need 20+ samples per band before offsets fit</div>';
+            + T('need 20+ samples per band before offsets fit') + '</div>';
     }
     body.innerHTML = html;
   } catch (e) {
-    body.textContent = 'failed to load offsets: ' + e;
+    body.textContent = T('failed to load offsets:') + ' ' + e;
   }
 }
 // Refresh offsets table whenever the Map tab is opened
@@ -2472,7 +2500,7 @@ function connectSSE() {
   es.onopen = () => {
     errorCount = 0;
     dot.className = 'status-dot';
-    txt.textContent = 'live';
+    txt.textContent = T('live');
   };
 
   es.onmessage = (ev) => {
@@ -2491,10 +2519,10 @@ function connectSSE() {
     es.close();
     errorCount++;
     dot.className = 'status-dot off';
-    txt.textContent = 'reconnecting...';
+    txt.textContent = T('reconnecting...');
     if (errorCount >= 3 && !polling) {
       polling = true;
-      txt.textContent = 'polling';
+      txt.textContent = T('polling');
       startPolling();
     } else if (!polling) {
       setTimeout(connectSSE, 2000);
@@ -2511,10 +2539,10 @@ function startPolling() {
       const state = await r.json();
       updateOverview(state);
       dot.className = 'status-dot';
-      txt.textContent = 'polling';
+      txt.textContent = T('polling');
     } catch(e) {
       dot.className = 'status-dot off';
-      txt.textContent = 'disconnected';
+      txt.textContent = T('disconnected');
     }
   }, 3000);
 }
@@ -2539,7 +2567,7 @@ function _renderPager(containerId, opts) {
   const visible = Math.min(limit, Math.max(0, total - offset));
   if (total <= limit) {
     el.innerHTML = total
-      ? `<span style="color:#888">${total} row${total === 1 ? '' : 's'}</span>`
+      ? `<span style="color:#888">${T(total === 1 ? '{n} row' : '{n} rows', {n: total})}</span>`
       : '';
     return;
   }
@@ -2554,11 +2582,11 @@ function _renderPager(containerId, opts) {
   const slot = '__pager_' + containerId.replace(/-/g, '_');
   window[slot] = opts.onChange;
   el.innerHTML =
-    `<button ${prev} onclick="window['${slot}'](0)">« First</button>` +
-    `<button ${prev} onclick="window['${slot}'](${offset - limit})">‹ Prev</button>` +
-    `<span style="padding: 0 8px; color:#888">${first}–${last} of ${total} (page ${currentPage}/${pageCount})</span>` +
-    `<button ${next} onclick="window['${slot}'](${offset + limit})">Next ›</button>` +
-    `<button ${next} onclick="window['${slot}'](${(pageCount - 1) * limit})">Last »</button>`;
+    `<button ${prev} onclick="window['${slot}'](0)">« ${T('Start')}</button>` +
+    `<button ${prev} onclick="window['${slot}'](${offset - limit})">‹ ${T('Prev')}</button>` +
+    `<span style="padding: 0 8px; color:#888">${T('{a}–{b} of {n} (page {p}/{q})', {a: first, b: last, n: total, p: currentPage, q: pageCount})}</span>` +
+    `<button ${next} onclick="window['${slot}'](${offset + limit})">${T('Next')} ›</button>` +
+    `<button ${next} onclick="window['${slot}'](${(pageCount - 1) * limit})">${T('End')} »</button>`;
 }
 
 
@@ -2629,7 +2657,7 @@ function renderAgentComms(data) {
     ((e.direction === 'tx' && txOn) || (e.direction === 'rx' && rxOn)) &&
     (!tagFilter || e.tag === tagFilter));
   if (!filtered.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="empty">no C2 messages match the current filters</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty">'+T('no C2 messages match the current filters')+'</td></tr>';
   } else {
     tbody.innerHTML = filtered.map(e => {
       const ts = new Date(e.ts * 1000).toLocaleTimeString();
@@ -2678,7 +2706,7 @@ function renderAgentDetections(data) {
   const limit = data.limit || _AGENT_DET_PAGE_SIZE;
   const offset = data.offset || 0;
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="8" class="empty">no detections from agents yet</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty">'+T('no detections from agents yet')+'</td></tr>';
   } else {
     tbody.innerHTML = rows.map(r => {
       const ts = r.timestamp ? (r.timestamp.split('T')[1]?.split('.')[0] || r.timestamp) : '';
@@ -2708,7 +2736,7 @@ function renderPendingAgents(pending) {
   const tbody = document.getElementById('agents-pending');
   const ids = Object.keys(pending).sort();
   if (!ids.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="empty">no pending agents</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty">'+T('no pending agents')+'</td></tr>';
     return;
   }
   tbody.innerHTML = ids.map(id => {
@@ -2717,7 +2745,7 @@ function renderPendingAgents(pending) {
     return `<tr>
       <td>${esc(id)}</td><td>${esc(p.hw || '')}</td><td>${esc(p.version || '')}</td>
       <td>${seen}</td>
-      <td><button onclick="approveAgent('${esc(id)}')">Approve</button></td>
+      <td><button onclick="approveAgent(${escJs(id)})">${T('Approve')}</button></td>
     </tr>`;
   }).join('');
 }
@@ -2744,39 +2772,39 @@ function _renderAgentConfig(id, info) {
   let parts = [];
 
   if (cfg) {
-    const age = cfg.received_at ? _fmtUptime(Math.floor((Date.now() / 1000) - cfg.received_at)) + ' ago' : '';
+    const age = cfg.received_at ? _fmtUptime(Math.floor((Date.now() / 1000) - cfg.received_at)) + '' : '';
     parts.push(`<div style="margin-bottom:8px">
-      <div style="color:#aaa; font-weight:600; margin-bottom:4px">Agent config</div>
+      <div style="color:#aaa; font-weight:600; margin-bottom:4px">${T('Agent config')}</div>
       <div><span style="color:#888">version:</span> ${esc(cfg.version || '')} (${esc(cfg.hw || '')})</div>
-      <div><span style="color:#888">net_ip:</span> ${esc(cfg.net_ip || '(unknown)')}</div>
+      <div><span style="color:#888">net_ip:</span> ${esc(cfg.net_ip || T('(unknown)'))}</div>
       <div><span style="color:#888">meshtastic_port:</span> ${esc(cfg.meshtastic_port || '')}</div>
       <div><span style="color:#888">mesh_channel_index:</span> ${esc(cfg.mesh_channel_index)}</div>
-      <div><span style="color:#888">gps_port:</span> ${esc(cfg.gps_port || '(none)')}</div>
+      <div><span style="color:#888">gps_port:</span> ${esc(cfg.gps_port || T('(none)'))}</div>
       <div><span style="color:#888">state_dir:</span> ${esc(cfg.state_dir || '')}</div>
-      <div style="color:#666; font-size:10px; margin-top:2px">received ${age}</div>
+      <div style="color:#666; font-size:10px; margin-top:2px">${age && T('received {t} ago', {t: age})}</div>
     </div>`);
   } else {
-    parts.push(`<div style="color:#888; margin-bottom:8px">no config received yet — waiting for CFGINFO</div>`);
+    parts.push(`<div style="color:#888; margin-bottom:8px">${T('no config received yet — waiting for CFGINFO')}</div>`);
   }
 
   if (scan && scan.scanner_type) {
-    const age = scan.received_at ? _fmtUptime(Math.floor((Date.now() / 1000) - scan.received_at)) + ' ago' : '';
+    const age = scan.received_at ? _fmtUptime(Math.floor((Date.now() / 1000) - scan.received_at)) + '' : '';
     const cov = scan.center_mhz > 0
       ? `${(scan.center_mhz - scan.bw_mhz / 2).toFixed(3)}–${(scan.center_mhz + scan.bw_mhz / 2).toFixed(3)} MHz`
-      : '(scanner-defined)';
+      : T('(scanner-defined)');
     parts.push(`<div>
-      <div style="color:#aaa; font-weight:600; margin-bottom:4px">Current scanner</div>
-      <div><span style="color:#888">type:</span> ${esc(scan.scanner_type)}</div>
-      <div><span style="color:#888">coverage:</span> ${esc(cov)}</div>
-      <div><span style="color:#888">channels:</span> ${scan.channels || '(unbounded)'}</div>
-      <div><span style="color:#888">mode:</span> ${scan.hopping ? 'hopping' : 'continuous'}</div>
-      <div><span style="color:#888">parsers:</span> ${esc(scan.parsers || '')}</div>
-      <div style="color:#666; font-size:10px; margin-top:2px">received ${age}</div>
+      <div style="color:#aaa; font-weight:600; margin-bottom:4px">${T('Current scanner')}</div>
+      <div><span style="color:#888">${T('type:')}</span> ${esc(scan.scanner_type)}</div>
+      <div><span style="color:#888">${T('coverage:')}</span> ${esc(cov)}</div>
+      <div><span style="color:#888">${T('channels:')}</span> ${scan.channels || T('(unbounded)')}</div>
+      <div><span style="color:#888">${T('mode:')}</span> ${T(scan.hopping ? 'hopping' : 'continuous')}</div>
+      <div><span style="color:#888">${T('parsers:')}</span> ${esc(scan.parsers || '')}</div>
+      <div style="color:#666; font-size:10px; margin-top:2px">${age && T('received {t} ago', {t: age})}</div>
     </div>`);
   } else if (scan) {
-    parts.push(`<div style="color:#888">scanner: idle</div>`);
+    parts.push(`<div style="color:#888">${T('scanner: idle')}</div>`);
   } else {
-    parts.push(`<div style="color:#888">no scanner snapshot yet — waiting for SCANINFO</div>`);
+    parts.push(`<div style="color:#888">${T('no scanner snapshot yet — waiting for SCANINFO')}</div>`);
   }
 
   // Scanner control panel — pick a known scanner type, edit args
@@ -2787,18 +2815,18 @@ function _renderAgentConfig(id, info) {
     return `<option value="${esc(t)}"${sel}>${esc(t)}</option>`;
   }).join('');
   parts.push(`<div style="margin-top:12px; padding-top:8px; border-top:1px dashed #1d2533">
-    <div style="color:#aaa; font-weight:600; margin-bottom:4px">Scanner control</div>
+    <div style="color:#aaa; font-weight:600; margin-bottom:4px">${T('Scanner control')}</div>
     <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px">
-      <span style="color:#888">scanner:</span>
-      <select id="scanctl-type-${esc(id)}" onchange="_onScanCtlTypeChange('${esc(id)}')">
+      <span style="color:#888">${T('scanner:')}</span>
+      <select id="scanctl-type-${esc(id)}" onchange="_onScanCtlTypeChange(${escJs(id)})">
         ${presetOptions}
       </select>
-      <span style="color:#888">args:</span>
+      <span style="color:#888">${T('args:')}</span>
       <input type="text" id="scanctl-args-${esc(id)}" value="${esc((_SCANNER_PRESETS[currentType] || []).join(' '))}" style="flex:1; min-width:200px; background:#1a1a2e; color:#e0e0e0; border:1px solid #0f3460; padding:4px 8px; font-family:inherit; font-size:11px; border-radius:4px;">
-      <button onclick="applyScannerCtl('${esc(id)}')">Apply</button>
-      <button onclick="sendAgentCmd('${esc(id)}','STOP',[])">Stop</button>
+      <button onclick="applyScannerCtl(${escJs(id)})">${T('Apply')}</button>
+      <button onclick="sendAgentCmd(${escJs(id)},'STOP',[])">${T('Stop')}</button>
     </div>
-    <div style="color:#666; font-size:10px">Apply sends STOP + START. Persisted in the agent's state.json so it auto-resumes after reboot.</div>
+    <div style="color:#666; font-size:10px">${T('Apply sends STOP + START. The agent remembers it, so it resumes after a reboot.')}</div>
   </div>`);
 
   return `<div style="padding: 8px 16px; font-size:11px; font-family:monospace; line-height:1.6">${parts.join('')}</div>`;
@@ -2857,7 +2885,7 @@ function renderApprovedAgents(approved, info) {
   const tbody = document.getElementById('agents-approved');
   const ids = Object.keys(approved).sort();
   if (!ids.length) {
-    tbody.innerHTML = '<tr><td colspan="9" class="empty">no approved agents</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" class="empty">'+T('no approved agents')+'</td></tr>';
     return;
   }
   tbody.innerHTML = ids.map(id => {
@@ -2877,13 +2905,13 @@ function renderApprovedAgents(approved, info) {
     const expanded = !!_agentExpanded[id];
     const arrow = expanded ? '▾' : '▸';
     let html = `<tr>
-      <td><a href="#" onclick="event.preventDefault(); _toggleAgentRow('${esc(id)}')" style="text-decoration:none; color:inherit">${arrow} ${esc(id)}</a></td>
+      <td><a href="#" onclick="event.preventDefault(); _toggleAgentRow(${escJs(id)})" style="text-decoration:none; color:inherit">${arrow} ${esc(id)}</a></td>
       <td>${esc(i.scanner || '')}</td><td>${esc(i.state || '')}</td>
       <td>${esc(gps)}</td><td>${esc(sats)}</td><td>${esc(cpu)}</td>
       <td>${esc(uptime)}</td><td>${lastSeen}</td>
       <td>
-        <button onclick="sendAgentCmd('${esc(id)}','STOP',[])">Stop</button>
-        <button onclick="promptAgentStart('${esc(id)}')">Start...</button>
+        <button onclick="sendAgentCmd(${escJs(id)},'STOP',[])">${T('Stop')}</button>
+        <button onclick="promptAgentStart(${escJs(id)})">${T('Start...')}</button>
       </td>
     </tr>`;
     if (expanded) {
@@ -2909,9 +2937,9 @@ async function sendAgentCmd(id, verb, args) {
 }
 
 function promptAgentStart(id) {
-  const scanner = prompt(`Scanner to start on ${id} (e.g. pmr, ism, wifi):`);
+  const scanner = prompt(T('Scanner to start on {id} (e.g. pmr, ism, wifi):', {id}));
   if (!scanner) return;
-  const extra = prompt('Extra args (space-separated, optional):', '') || '';
+  const extra = prompt(T('Extra args (space-separated, optional):'), '') || '';
   const args = [scanner].concat(extra.trim().split(/\s+/).filter(Boolean));
   sendAgentCmd(id, 'START', args);
 }

@@ -44,7 +44,7 @@ def test_ubertooth_is_in_the_root_check():
     path = os.path.join(os.path.dirname(__file__), "..", "..",
                         "src", "scanners", "server.py")
     with open(path) as fh:
-        line = next(l for l in fh if "needs_root = any(" in l)
+        line = next(l for l in fh if "linux_only = (" in l)
     types = set(re.findall(r'"(\w+)"', line))
     assert "ubertooth" in types, f"ubertooth missing from the root check: {types}"
 

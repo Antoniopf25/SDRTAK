@@ -2,6 +2,10 @@
 
 Entry points, grouped by what you're trying to do.
 
+## Using it
+
+- **[guide.md](guide.md)** ([español](guia.md)) — Demo, dashboard, phone, known devices, alerts and exports.
+
 ## Getting up and running
 
 - **[install.md](install.md)** — System prerequisites, SDR drivers (librtlsdr, readsb, rtl_ais), Python venv, optional extras (Whisper, gTTS, BLE, WiFi).

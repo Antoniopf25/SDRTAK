@@ -12,6 +12,10 @@ Serves:
   /api/config          → passthrough for server_info.json
   /api/devices         → WiFi APs + WiFi Clients + BLE grouped
   /api/cat/<name>      → domain-shaped rows for a category tab
+  /api/known           → known devices (GET, POST to add or rename, DELETE)
+  /api/alerts          → alerts raised, newest first (DELETE clears them)
+  /api/alerts/rules    → alert rules and zones (GET, POST)
+  /api/export          → download as CSV, KML or PDF
   /audio/<filename>    → WAV playback for voice transmissions
 
 Two public entry points:
@@ -23,10 +27,13 @@ import json
 import os
 import re
 import signal
+import sys
 import threading
 import time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+
+from utils import alerts, known
 
 from .categories import CATEGORY_LABELS
 from .fetch import (
@@ -39,6 +46,7 @@ from .fetch import (
     fetch_detections_by_source,
     fetch_detections_for_category,
     fetch_recent_detections,
+    _open_ro,
 )
 from .loaders import (
     CATEGORY_LOADERS,
@@ -59,6 +67,8 @@ _STATIC_WHITELIST = {
     "index.html":  "text/html; charset=utf-8",
     "style.css":   "text/css; charset=utf-8",
     "app.js":      "application/javascript; charset=utf-8",
+    "i18n.js":     "application/javascript; charset=utf-8",
+    "alerts.js":   "application/javascript; charset=utf-8",
     "leaflet.js":  "application/javascript; charset=utf-8",
     "leaflet.css": "text/css; charset=utf-8",
 }
@@ -131,6 +141,14 @@ class WebHandler(BaseHTTPRequestHandler):
             self._serve_calibrate_status()
         elif path == '/api/calibrate/offsets':
             self._serve_calibrate_offsets()
+        elif path == '/api/known':
+            self._send_json({"known": known.load(self.server.output_dir)})
+        elif path == '/api/alerts':
+            self._serve_alerts(qs)
+        elif path == '/api/alerts/rules':
+            self._serve_alert_rules()
+        elif path == '/api/export':
+            self._serve_export(qs)
         elif path.startswith('/audio/'):
             self._serve_audio(path[7:])
         else:
@@ -157,6 +175,10 @@ class WebHandler(BaseHTTPRequestHandler):
             self._map_sources_set_position(data)
         elif path == '/api/calibrate/run':
             self._calibrate_run(data)
+        elif path == '/api/known':
+            self._known_add(data)
+        elif path == '/api/alerts/rules':
+            self._alert_rules_save(data)
         else:
             self.send_error(404)
 
@@ -166,6 +188,12 @@ class WebHandler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
         if path == '/api/map/sources/position':
             self._map_sources_clear_position(qs)
+        elif path == '/api/known':
+            known.remove(self.server.output_dir, qs.get("key", [""])[0])
+            self._send_json({"ok": True})
+        elif path == '/api/alerts':
+            alerts.clear_alerts(self.server.output_dir)
+            self._send_json({"ok": True})
         else:
             self.send_error(404)
 
@@ -289,6 +317,9 @@ class WebHandler(BaseHTTPRequestHandler):
         # (not the filtered page) so dropdowns stay stable as the user
         # narrows the view.
         rows = loader(detections or [])
+        known_devices = known.load(self.server.output_dir)
+        if qs.get("known", [""])[0] == "0":
+            rows = [r for r in rows if r.get("entity") not in known_devices]
 
         # --- server-side pagination + filtering ---
         # Previously the client fetched up to 5000 rows and paginated
@@ -342,6 +373,7 @@ class WebHandler(BaseHTTPRequestHandler):
         if offset >= total:
             offset = max(0, ((total - 1) // limit) * limit) if total else 0
         page = filtered[offset:offset + limit]
+        self._mark_known_and_new(page, known_devices)
 
         self._send_json({
             "category": name,
@@ -433,6 +465,9 @@ class WebHandler(BaseHTTPRequestHandler):
         wifi_aps = _load_wifi_aps(out_dir, active_bssids_map)
         wifi_clients = _load_wifi_clients(out_dir, active_sigs)
         ble = _load_ble_devices(out_dir, active_sigs)
+        known_devices = known.load(out_dir)
+        for rows in (wifi_aps, wifi_clients, ble):
+            self._mark_known_and_new(rows, known_devices)
         summary = {
             "wifi_aps": len(wifi_aps),
             "wifi_clients": len(wifi_clients),
@@ -445,6 +480,104 @@ class WebHandler(BaseHTTPRequestHandler):
             "ble": ble,
             "summary": summary,
         })
+
+    # --- known devices, alerts and exports ---
+
+    def _mark_known_and_new(self, rows, known_devices):
+        """Add `known` (the name given by the user) and `is_new` (first ever
+        heard in the last ten minutes) to rows that have an entity."""
+        keys = {r["entity"] for r in rows if r.get("entity")}
+        first = {}
+        conn = _open_ro(self.server.output_dir) if keys else None
+        if conn is not None:
+            try:
+                first = alerts.first_seen(conn, keys)
+            finally:
+                conn.close()
+        now = time.time()
+        for r in rows:
+            for key in r.get("entities") or [r.get("entity")]:
+                if key in known_devices:
+                    r["known"] = known_devices[key]["name"]
+                    r["entity"] = key
+                    break
+            else:
+                r["is_new"] = now - first.get(r.get("entity"), 0) < 600
+
+    def _known_add(self, data):
+        try:
+            entry = known.add(self.server.output_dir, data.get("key"), data.get("name"))
+        except ValueError as e:
+            self.send_error(400, str(e))
+            return
+        self._send_json({"ok": True, "device": entry})
+
+    def _serve_alerts(self, qs):
+        try:
+            since = int(qs.get("since", ["0"])[0])
+            limit = max(1, min(int(qs.get("limit", ["100"])[0]), 1000))
+        except ValueError:
+            self.send_error(400, "since and limit must be numbers")
+            return
+        lang = qs.get("lang", ["es"])[0]
+        rows = []
+        conn = _open_ro(self.server.output_dir)
+        if conn is not None:
+            try:
+                rows = alerts.list_alerts(conn, since_id=since, limit=limit)
+            finally:
+                conn.close()
+        for r in rows:
+            r["text"] = alerts.text_of(r, lang)
+        self._send_json({"alerts": rows})
+
+    def _serve_alert_rules(self):
+        out_dir = self.server.output_dir
+        home = alerts.home_position(out_dir)
+        self._send_json({
+            "settings": alerts.load_rules(out_dir),
+            "home": {"lat": home[0], "lon": home[1]} if home else None,
+            "tak_connected": bool(self.server.tak_client
+                                  and self.server.tak_client.connected),
+        })
+
+    def _alert_rules_save(self, data):
+        if not isinstance(data, dict):
+            self.send_error(400, "object expected")
+            return
+        self._send_json({"settings": alerts.save_rules(self.server.output_dir, data)})
+
+    def _serve_export(self, qs):
+        from . import export
+        def arg(name, default=""):
+            return qs.get(name, [default])[0]
+        fmt = arg("format")
+        if fmt not in export.FORMATS:
+            self.send_error(400, "format must be csv, kml or pdf")
+            return
+        try:
+            options = {
+                "categories": [c for c in arg("cat").split(",") if c],
+                "session_id": int(arg("session")) if arg("session") else None,
+                "window_seconds": float(arg("window")) * 3600 if arg("window") else None,
+            }
+        except ValueError:
+            self.send_error(400, "session and window must be numbers")
+            return
+        try:
+            body = export.build(self.server.output_dir, fmt, lang=arg("lang", "es"),
+                                hide_known=arg("known") == "0", **options)
+        except Exception as e:
+            print(f"[WEB] Export failed: {type(e).__name__}: {e}")
+            self.send_error(500, "export failed, see the terminal")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", export.FORMATS[fmt])
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition",
+                         f'attachment; filename="{export.filename(fmt)}"')
+        self.end_headers()
+        self.wfile.write(body)
 
     def _serve_audio(self, filename):
         if not _SAFE_FILENAME_RE.match(filename):
@@ -676,6 +809,11 @@ class WebHandler(BaseHTTPRequestHandler):
             elif sid == "server":
                 pos = server_pos
                 pos_source = "config" if server_pos else None
+                if pos is None:    # a lone scanner run with --gps
+                    home = alerts.home_position(out_dir)
+                    if home:
+                        pos = {"lat": home[0], "lon": home[1]}
+                        pos_source = "gps"
             else:
                 # Prefer the live STAT position from agent_manager over a
                 # potentially-stale detection-derived one. STAT updates every
@@ -982,63 +1120,88 @@ class WebHandler(BaseHTTPRequestHandler):
 # Public entry points
 # ---------------------------------------------------------------------------
 
-def run_web_server(output_dir, port=8080):
+def lan_address():
+    """This computer's address on the local network, or None."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            # Nothing is sent: it only asks which network card would be used
+            s.connect(("192.0.2.1", 9))
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
+def print_addresses(port, prefix="[WEB]"):
+    print(f"{prefix} This computer:    http://localhost:{port}/")
+    address = lan_address()
+    if address:
+        print(f"{prefix} Phone or tablet:  http://{address}:{port}/  (same WiFi network)")
+
+
+class _Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # A browser closing a page mid-request is not worth a traceback
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
+def _make_server(output_dir, port, agent_manager, tak_client):
+    """HTTP server with its background helpers, not serving yet."""
+    server = _Server(('0.0.0.0', port), WebHandler)
+    server.tailer = DBTailer(output_dir)
+    server.tailer.start()
+    server.alert_engine = alerts.AlertEngine(output_dir, tak_client)
+    server.alert_engine.start()
+    server.output_dir = output_dir
+    server.stop_event = threading.Event()
+    server.agent_manager = agent_manager
+    server.tak_client = tak_client
+    return server
+
+
+def run_web_server(output_dir, port=8080, tak_client=None):
     """Run the standalone web server (blocking)."""
     output_dir = str(output_dir)
-    stop_event = threading.Event()
-
-    tailer = DBTailer(output_dir)
-    tailer.start()
-
-    server = ThreadingHTTPServer(('0.0.0.0', port), WebHandler)
-    server.tailer = tailer
-    server.output_dir = output_dir
-    server.stop_event = stop_event
+    server = _make_server(output_dir, port, None, tak_client)
 
     def _shutdown(signum, frame):
         print("\n[WEB] Shutting down...")
-        stop_event.set()
-        tailer.stop()
+        server.stop_event.set()
+        server.tailer.stop()
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
 
-    print(f"[WEB] Serving {output_dir} on http://0.0.0.0:{port}/")
+    print(f"[WEB] Serving {output_dir}")
+    print_addresses(port)
     print(f"[WEB] Ctrl+C to stop")
     server.serve_forever()
+    server.alert_engine.stop()
 
 
-def start_web_server_background(output_dir, port=8080, agent_manager=None):
+def start_web_server_background(output_dir, port=8080, agent_manager=None,
+                                tak_client=None):
     """Start web server in a background daemon thread (for embedding in server).
 
     Args:
         output_dir: Directory to serve dashboard data from
         port: HTTP port to listen on
         agent_manager: Optional AgentManager instance to expose via /api/agents
+        tak_client: Optional TAKClient that alerts are sent through
     """
-    output_dir = str(output_dir)
-    stop_event = threading.Event()
-
-    tailer = DBTailer(output_dir)
-    tailer.start()
-
     try:
-        server = ThreadingHTTPServer(('0.0.0.0', port), WebHandler)
+        server = _make_server(str(output_dir), port, agent_manager, tak_client)
     except OSError as e:
         print(f"  [WARN] Web UI failed to start on port {port}: {e}")
-        tailer.stop()
         return None
-
-    server.tailer = tailer
-    server.output_dir = output_dir
-    server.stop_event = stop_event
-    server.agent_manager = agent_manager
 
     thread = threading.Thread(
         target=server.serve_forever,
         daemon=True,
         name="web-ui",
     )
+    thread.server = server
     thread.start()
     return thread

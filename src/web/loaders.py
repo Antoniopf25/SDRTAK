@@ -20,7 +20,15 @@ import json
 import os
 import sqlite3
 
+from utils.entities import entity_of
+
 from .categories import CATEGORIES
+
+
+def _entity(d):
+    """Entity key of a shaped detection (see utils/entities.py)."""
+    return entity_of(d["signal_type"], d.get("channel"), d.get("device_id"),
+                     d.get("meta") or {}, d.get("frequency_mhz") or 0)[0]
 
 
 def _open_devices_db(output_dir):
@@ -163,6 +171,7 @@ def _load_wifi_clients(output_dir, active_sigs=None):
 
         clients.append({
             "persona_key": persona_key,
+            "entity": f"wifi:{dev_sig.lower()}" if dev_sig else None,
             "dev_sig": dev_sig,
             "label": label,
             "manufacturer": manufacturer,
@@ -215,6 +224,7 @@ def _load_ble_devices(output_dir, active_sigs=None):
 
         devices.append({
             "persona_key": persona_key,
+            "entity": f"ble:{dev_sig.lower()}" if dev_sig else None,
             "dev_sig": dev_sig,
             "label": label,
             "manufacturer": manufacturer,
@@ -327,6 +337,9 @@ def _load_wifi_aps(output_dir, active_bssids=None):
 
         groups.append({
             "group_key": "|".join(str(x) for x in k),
+            # One router, several radios: the first one stands for all
+            "entity": f"ap:{members[0]['bssid'].lower()}",
+            "entities": [f"ap:{m['bssid'].lower()}" for m in members],
             "label": label,
             "ssids": ssids_union,
             "bssids": members,
@@ -429,6 +442,7 @@ def _load_drones(detections):
         if rec is None:
             rec = {
                 "key": key,
+                "entity": _entity(d),
                 "signal_type": sig,
                 "serial": meta.get("drone_id", ""),
                 "ua_type": meta.get("ua_type", ""),
@@ -483,6 +497,7 @@ def _load_aircraft(detections):
         if rec is None:
             rec = {
                 "icao": icao,
+                "entity": f"aircraft:{icao.lower()}",
                 "callsign": "",
                 "altitude_ft": None,
                 "speed_kt": None,
@@ -547,6 +562,7 @@ def _load_vessels(detections):
         if rec is None:
             rec = {
                 "mmsi": mmsi,
+                "entity": f"vessel:{mmsi}".lower(),
                 "name": "",
                 "callsign": "",
                 "imo": "",
@@ -606,6 +622,7 @@ def _load_keyfobs(detections):
             continue
         rec = items.get(key) or {
             "id": dev_id,
+            "entity": _entity(d),
             "first_seen": d["timestamp"],
             "last_seen":  d["timestamp"],
             "count": 0,
@@ -631,7 +648,7 @@ def _load_tpms(detections):
         sig = d["signal_type"]
         # Native TPMS parser
         if sig == "tpms":
-            sid = meta.get("sensor_id")
+            sid = meta.get("sensor_id") or next(iter(meta.get("sensor_ids") or []), None)
         # ISM TPMS (rtl_433 decoded, e.g. ISM:Ford)
         elif sig.startswith("ISM:") and meta.get("type") == "TPMS":
             sid = d.get("channel") or meta.get("code", "")
@@ -645,6 +662,7 @@ def _load_tpms(detections):
         key = f"tpms:{sid}"
         rec = items.get(key) or {
             "id": sid,
+            "entity": _entity(d),
             "first_seen": d["timestamp"],
             "last_seen":  d["timestamp"],
             "count": 0,
@@ -705,6 +723,7 @@ def _load_generic_signals(detections, category):
             "channel": d["channel"],
             "frequency_mhz": d["frequency_mhz"],
             "snr_db": d["snr_db"],
+            "entity": _entity(d),
             "detail": d["detail"],
             "model": meta.get("model", ""),
             "protocol": meta.get("protocol", ""),
@@ -768,6 +787,7 @@ def _load_meshtastic(detections):
 
         rows.append({
             "timestamp": d["timestamp"],
+            "entity": _entity(d),
             "signal_type": sig_type,
             "subtype": subtype,
             "node_id": meta.get("node_id", d.get("device_id", "")),

@@ -74,6 +74,11 @@ SW_TESTS = [
     ("WiFi RemoteID (beacon + NaN)",   "tests/sw/test_remote_id_wifi.py"),
     ("BLE RemoteID",                   "tests/sw/test_remote_id_ble.py"),
     ("Ubertooth BLE capture",          "tests/sw/test_ubertooth_capture.py"),
+    ("TAK enrollment + streaming",     "tests/sw/test_tak.py"),
+    ("Commands that need no radio",    "tests/sw/test_cli_no_radio.py"),
+    ("Alerts + known devices",         "tests/sw/test_alerts.py"),
+    ("Demo, replay, exports, web API", "tests/sw/test_export_demo.py"),
+    ("Dashboard in Spanish + English", "tests/sw/test_i18n.py"),
 ]
 
 WHISPER_TEST = ("Transcription pipeline", "tests/sw/test_transcribe.py")

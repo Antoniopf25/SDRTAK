@@ -27,6 +27,7 @@ import tempfile
 import threading
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 if SRC not in sys.path:
@@ -43,6 +44,9 @@ def _seed_voice_session(output_dir, count=200):
     conn = _db.connect(path)
     sid = _db.open_session(conn, kind="scanner:pmr",
                            label="seed", pid=os.getpid())
+    # One second apart: datetime.now() only moves every ~16 ms on Windows, so
+    # rows stamped with it can come out identical.
+    newest = datetime.now()
     for i in range(count):
         audio = f"pmr_ch{(i % 2) + 1}_{i}.wav" if (i % 3 == 0) else None
         det = SignalDetection.create(
@@ -52,6 +56,7 @@ def _seed_voice_session(output_dir, count=200):
             channel=f"CH{(i % 2) + 1}",
             audio_file=audio,
         )
+        det.timestamp = (newest - timedelta(seconds=count - i)).isoformat()
         _db.insert_detection(conn, det, session_id=sid)
         # Whisper transcripts join by audio_file basename; seed a few so
         # ?transcript=1 has something to return.

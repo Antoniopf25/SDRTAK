@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SDR Server</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Ccircle cx=%278%27 cy=%278%27 r=%277%27 fill=%27%234fc3f7%27/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/leaflet.css">
 <link rel="stylesheet" href="/static/style.css">
 <script>if(new URLSearchParams(location.search).has('kiosk'))document.documentElement.classList.add('kiosk');</script>
@@ -13,10 +14,10 @@
 <div class="header" id="header">
   <h1>SDR SERVER</h1>
   <div><span class="label">Time </span><span class="value" id="h-time">-</span></div>
-  <div><span class="label">Up </span><span class="value" id="h-uptime">-</span></div>
+  <div class="wide"><span class="label">Up </span><span class="value" id="h-uptime">-</span></div>
   <div><span class="label">Detections </span><span class="value highlight" id="h-count">0</span></div>
   <div><span class="label">GPS </span><span class="value" id="h-gps">no fix</span></div>
-  <div><span class="label">DB </span><span class="value" id="h-db" style="color:#888">-</span></div>
+  <div class="wide"><span class="label">DB </span><span class="value" id="h-db" style="color:#888">-</span></div>
   <div>
     <span class="label">Session </span>
     <select id="session-select" title="Browse a historical detection DB. Only category tabs (Voice/Drones/Aircraft/Vessels/Vehicles/Cellular/Other) honor the selection; Live, Log, and Timeline always show the active session.">
@@ -35,10 +36,42 @@
       <option value="">All time</option>
     </select>
   </div>
+  <div class="header-tools">
+    <span id="demo-badge" class="badge-demo" title="Invented or recorded signals: nothing here is being received now." hidden>DEMO</span>
+    <label title="Hide the devices on your known list from Signals, Devices and Map."><input type="checkbox" id="hide-known"> Hide known</label>
+    <details id="export-menu">
+      <summary>Export</summary>
+      <div class="export-panel">
+        <select id="export-cat">
+          <option value="">Everything</option>
+          <option value="voice">Voice</option>
+          <option value="drones">Drones</option>
+          <option value="aircraft">Aircraft</option>
+          <option value="vessels">Vessels</option>
+          <option value="keyfobs">Keyfobs</option>
+          <option value="tpms">TPMS</option>
+          <option value="cellular">Cellular</option>
+          <option value="devices">Devices</option>
+          <option value="ism">ISM</option>
+          <option value="lora">LoRa</option>
+          <option value="meshtastic">Meshtastic</option>
+          <option value="pagers">Pagers</option>
+          <option value="jamming">Jamming</option>
+          <option value="rogue">Rogue</option>
+        </select>
+        <button onclick="_export('csv')" title="Table for Excel or LibreOffice">CSV</button>
+        <button onclick="_export('kml')" title="Tracks and positions for Google Earth or ATAK">KML</button>
+        <button onclick="_export('pdf')" title="Report with summary, map, devices and alerts">PDF</button>
+        <small>Uses the session, the age and "Hide known" chosen above.</small>
+        <small id="export-status"></small>
+      </div>
+    </details>
+    <span class="lang"><button data-lang="es">ES</button><button data-lang="en">EN</button></span>
+  </div>
 </div>
 
 <!-- System stats bar -->
-<div class="header" style="font-size:12px; gap: 8px 20px; padding: 8px 16px;">
+<div class="header" id="system-bar" style="font-size:12px; gap: 8px 20px; padding: 8px 16px;" hidden>
   <div><span class="label">CPU </span><span class="value" id="s-cpu">-</span></div>
   <div><span class="label">Temp </span><span class="value" id="s-temp">-</span></div>
   <div><span class="label">Mem </span><span class="value" id="s-mem">-</span></div>
@@ -50,8 +83,10 @@
 <div class="tabs">
   <button class="tab-btn active" data-tab="live">Live</button>
   <button class="tab-btn" data-tab="map">Map</button>
+  <button class="tab-btn" data-tab="alerts"><span>Alerts</span> <span id="alerts-badge" class="badge-count" hidden></span></button>
   <button class="tab-btn" data-tab="signals">Signals</button>
   <button class="tab-btn" data-tab="devices">Devices</button>
+  <button class="tab-btn" data-tab="known">Known</button>
   <button class="tab-btn" data-tab="correlations">Correlations</button>
   <button class="tab-btn" data-tab="log">Log</button>
   <button class="tab-btn" data-tab="config">Config</button>
@@ -96,16 +131,17 @@
         <label><input type="checkbox" id="map-show-operators" checked> <span style="color:#ff9800">Operators</span></label>
         <label><input type="checkbox" id="map-show-meshtastic" checked> <span style="color:#ab47bc">Mesh</span></label>
         <label><input type="checkbox" id="map-show-triangulations" checked> <span style="color:#e91e63">Triangulations</span></label>
+        <label><input type="checkbox" id="map-show-zones" checked> <span style="color:#ffd54f">Zones</span></label>
         <button onclick="loadMap()">Refresh</button>
         <button onclick="mapFitAll()">Fit All</button>
       </div>
     </div>
     <div class="tab-desc">GPS positions of aircraft (ADS-B), vessels (AIS), drones (RemoteID), Meshtastic mesh nodes, and drone operators on a live map. The right panel lists detection sources (server + agents); each has a checkbox to toggle its node + receive-rings.</div>
-    <div style="display: flex; gap: 12px; align-items: flex-start;">
-      <div style="flex: 1; min-width: 0;">
-        <div id="map" style="height: 600px; background: #0a1020;"></div>
+    <div class="map-layout">
+      <div class="map-main">
+        <div id="map"></div>
       </div>
-      <div style="width: 240px; display: flex; flex-direction: column; gap: 12px;">
+      <div class="map-side">
         <div id="map-sources" style="max-height: 360px; overflow-y: auto; background: #0e1420; border: 1px solid #1d2533; border-radius: 4px; padding: 8px; font-size: 12px;">
           <div style="font-weight: 600; padding: 4px 4px 8px; border-bottom: 1px solid #1d2533; margin-bottom: 8px;">Sources</div>
           <div id="map-sources-body" style="color: #888">loading…</div>
@@ -127,6 +163,68 @@
     <div id="map-summary" style="padding: 8px 16px; font-size: 12px; color: #888">
       loading map...
     </div>
+  </div>
+</div>
+
+<!-- Tab: Alerts -->
+<div id="tab-alerts" class="tab-content">
+  <div class="section">
+    <div class="section-title">
+      <span>Alerts</span>
+      <div class="filter-bar">
+        <label><input type="checkbox" id="alerts-sound"> Sound</label>
+        <button onclick="_clearAlerts()">Clear</button>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>Time</th><th>Alert</th><th>Position</th><th>Sent to TAK</th></tr></thead>
+      <tbody id="alerts-body"><tr><td colspan="4" class="empty">no alerts yet</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Rules</div>
+    <div class="tab-desc">What raises an alert. Devices on your known list never do. The minutes are how long the same thing must be silent before it alerts again.</div>
+    <table class="settings">
+      <thead><tr><th>Rule</th><th>Minutes</th></tr></thead>
+      <tbody id="alerts-rules"></tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <div class="section-title">
+      <span>Zones</span>
+      <div class="filter-bar"><button onclick="_addZone()">Add zone</button></div>
+    </div>
+    <div class="tab-desc">An empty position means around the sensor. A new zone is placed where the map is looking.</div>
+    <div id="alerts-no-home" class="warning" hidden>The sensor has no position, so its zone does nothing. Connect a GPS or drag the sensor to its place on the map.</div>
+    <table class="settings">
+      <thead><tr><th>Name</th><th>Latitude</th><th>Longitude</th><th>Radius (m)</th><th></th></tr></thead>
+      <tbody id="alerts-zones"></tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <div class="section-title">ATAK / WinTAK</div>
+    <div class="section-body tak-settings">
+      <label><input type="checkbox" id="alerts-tak"> Send alerts to TAK as a chat message and an emergency marker</label>
+      <label>Language of the messages
+        <select id="alerts-tak-lang"><option value="es">Español</option><option value="en">English</option></select>
+      </label>
+      <span id="alerts-tak-status"></span>
+    </div>
+  </div>
+</div>
+
+<!-- Tab: Known -->
+<div id="tab-known" class="tab-content">
+  <div class="section">
+    <div class="section-title">Known devices</div>
+    <div class="tab-desc">Yours or already identified: they raise no alerts and can be hidden. Press ★ to rename or remove one. Phones of the same model may share a fingerprint, so one entry can cover several.</div>
+    <table>
+      <thead><tr><th>Name</th><th>Kind</th><th>Identifier</th><th>Added</th></tr></thead>
+      <tbody id="known-body"></tbody>
+    </table>
   </div>
 </div>
 
@@ -181,7 +279,7 @@
         <tr><td colspan="8" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="voice-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="voice-pager" class="pager"></div>
   </div>
 </div>
 
@@ -212,7 +310,7 @@
         <tr><td colspan="9" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="drones-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="drones-pager" class="pager"></div>
   </div>
 
   <!-- FPV Analog Video Feed -->
@@ -260,7 +358,7 @@
         <tr><td colspan="11" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="aircraft-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="aircraft-pager" class="pager"></div>
   </div>
 </div>
 
@@ -294,7 +392,7 @@
         <tr><td colspan="13" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="vessels-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="vessels-pager" class="pager"></div>
   </div>
 </div>
 
@@ -321,7 +419,7 @@
         <tr><td colspan="6" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="keyfobs-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="keyfobs-pager" class="pager"></div>
   </div>
 </div>
 
@@ -349,7 +447,7 @@
         <tr><td colspan="7" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="tpms-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="tpms-pager" class="pager"></div>
   </div>
 </div>
 
@@ -378,7 +476,7 @@
         <tr><td colspan="7" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="cellular-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="cellular-pager" class="pager"></div>
   </div>
 </div>
 
@@ -407,7 +505,7 @@
         <tr><td colspan="7" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="ism-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="ism-pager" class="pager"></div>
   </div>
 </div>
 
@@ -435,7 +533,7 @@
         <tr><td colspan="7" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="lora-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="lora-pager" class="pager"></div>
   </div>
 </div>
 
@@ -465,7 +563,7 @@
         <tr><td colspan="8" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="meshtastic-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="meshtastic-pager" class="pager"></div>
   </div>
 </div>
 
@@ -493,7 +591,7 @@
         <tr><td colspan="7" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="pagers-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="pagers-pager" class="pager"></div>
   </div>
 </div>
 
@@ -523,7 +621,7 @@
         <tr><td colspan="9" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="jamming-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="jamming-pager" class="pager"></div>
   </div>
 </div>
 
@@ -551,7 +649,7 @@
         <tr><td colspan="7" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="rogue-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="rogue-pager" class="pager"></div>
   </div>
 </div>
 </div><!-- /tab-signals -->
@@ -581,7 +679,7 @@
         <tr><td colspan="7" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="corr-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="corr-pager" class="pager"></div>
   </div>
   <div class="section">
     <div class="section-title"><span>Clusters</span></div>
@@ -649,7 +747,7 @@
         <tr><td colspan="7" class="empty">Loading...</td></tr>
       </tbody>
     </table>
-    <div id="det-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="det-pager" class="pager"></div>
     <div class="load-more">
       <button id="det-more" onclick="loadDetections(true)">Load More</button>
     </div>
@@ -668,10 +766,10 @@
     <button class="dev-subtab-btn active" data-sub="wifi_aps">WiFi APs</button>
     <button class="dev-subtab-btn" data-sub="wifi_clients">WiFi Clients</button>
     <button class="dev-subtab-btn" data-sub="ble">BLE</button>
-    <label style="font-size:11px;color:#888;display:flex;align-items:center;gap:4px;text-transform:none;letter-spacing:0;margin-left:auto;padding-right:12px">
+    <label style="font-size:11px;color:#888;display:flex;align-items:center;gap:4px;margin-left:auto;padding-right:12px;white-space:nowrap">
       <input type="checkbox" id="dev-active-only"> Active only
     </label>
-    <button onclick="loadDevices()" style="margin-right:8px">Refresh</button>
+    <div class="filter-bar"><button onclick="loadDevices()">Refresh</button></div>
   </div>
 
   <!-- WiFi APs sub-pane -->
@@ -694,7 +792,7 @@
           <tr><td colspan="10" class="empty">Loading...</td></tr>
         </tbody>
       </table>
-    <div id="ap-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="ap-pager" class="pager"></div>
     </div>
   </div>
 
@@ -717,7 +815,7 @@
           <tr><td colspan="9" class="empty">Loading...</td></tr>
         </tbody>
       </table>
-    <div id="wc-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="wc-pager" class="pager"></div>
     </div>
   </div>
 
@@ -740,7 +838,7 @@
           <tr><td colspan="9" class="empty">Loading...</td></tr>
         </tbody>
       </table>
-    <div id="ble-pager" class="pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+    <div id="ble-pager" class="pager"></div>
     </div>
   </div>
 </div>
@@ -799,7 +897,7 @@
         </tr></thead>
         <tbody id="agents-detections"><tr><td colspan="8" class="empty">no detections from agents yet</td></tr></tbody>
       </table>
-      <div id="agents-detections-pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+      <div id="agents-detections-pager" class="pager"></div>
     </div>
   </div>
 
@@ -832,7 +930,7 @@
         </tr></thead>
         <tbody id="agents-comms"><tr><td colspan="5" class="empty">no C2 messages yet</td></tr></tbody>
       </table>
-      <div id="agents-comms-pager" style="display: flex; gap: 4px; align-items: center; padding: 8px 4px; font-size: 12px;"></div>
+      <div id="agents-comms-pager" class="pager"></div>
     </div>
   </div>
 </div>
@@ -857,7 +955,10 @@
 
 <!-- Hidden audio element -->
 <audio id="audio-player" style="display:none"></audio>
+<div id="toasts"></div>
 <script src="/static/leaflet.js"></script>
+<script src="/static/i18n.js"></script>
+<script src="/static/alerts.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

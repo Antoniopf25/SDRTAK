@@ -6,8 +6,12 @@ Handles certificate enrollment and persistent streaming connection to TAK Server
 Each signal detection is sent as a CoT event, appearing as a marker on ATAK maps.
 """
 
+import base64
+import glob
 import json
 import os
+import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -18,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
+from xml.sax.saxutils import escape
 
 
 # CoT event type mapping per signal type
@@ -89,6 +94,18 @@ def parse_tak_config(config_dir: str) -> dict:
     return config
 
 
+def _run_openssl(args) -> subprocess.CompletedProcess:
+    """Run the openssl CLI, with a readable error when it isn't installed."""
+    # Windows has no openssl of its own, but Git for Windows brings one
+    git = os.path.join(os.environ.get("ProgramFiles", ""), "Git", "usr", "bin",
+                       "openssl.exe")
+    exe = shutil.which("openssl") or (git if os.path.exists(git) else "openssl")
+    try:
+        return subprocess.run([exe] + args, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise RuntimeError("the openssl command is not installed (or not on PATH)")
+
+
 def extract_ca_pem(p12_path: str, password: str, output_path: str) -> str:
     """Extract CA certificate from PKCS#12 to PEM format using openssl."""
     if os.path.exists(output_path):
@@ -96,15 +113,135 @@ def extract_ca_pem(p12_path: str, password: str, output_path: str) -> str:
 
     # Try standard openssl first, then with -legacy for OpenSSL 3.x
     for extra_args in [[], ["-legacy"]]:
-        result = subprocess.run(
-            ["openssl", "pkcs12", "-in", p12_path, "-out", output_path,
-             "-nokeys", "-passin", f"pass:{password}"] + extra_args,
-            capture_output=True, text=True,
-        )
+        result = _run_openssl(
+            ["pkcs12", "-in", p12_path, "-out", output_path,
+             "-nokeys", "-passin", f"pass:{password}"] + extra_args)
         if result.returncode == 0:
             return output_path
 
+    # openssl may leave an empty output file behind, which the early return
+    # above would take for a good certificate on the next run.
+    if os.path.exists(output_path):
+        os.remove(output_path)
     raise RuntimeError(f"Failed to extract CA cert: {result.stderr}")
+
+
+def find_ca_pem(config_dir: str, password: str = "atakatak") -> Optional[str]:
+    """Return the CA certificate in `config_dir` as PEM, or None.
+
+    Accepts ca.pem / ca-trusted.pem, the caCert.p12 of a TAK Server data
+    package, or the truststore*.p12 that OpenTAKServer hands out.
+    """
+    ca_pem = os.path.join(config_dir, "ca.pem")
+    for path in (ca_pem, os.path.join(config_dir, "ca-trusted.pem")):
+        if os.path.exists(path):
+            return path
+    for path in sorted(glob.glob(os.path.join(config_dir, "*.p12"))):
+        if _is_ca_bundle(path):
+            return extract_ca_pem(path, password, ca_pem)
+    return None
+
+
+def _is_ca_bundle(p12_path: str) -> bool:
+    """True for a .p12 that holds the server's CA, not a client identity."""
+    name = os.path.basename(p12_path).lower()
+    return name.startswith("cacert") or name.startswith("truststore")
+
+
+def _cert_to_pem(text: str) -> Optional[str]:
+    """Normalize a certificate (PEM, or bare base64 DER) to PEM."""
+    found = re.search(
+        r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", text, re.S)
+    if found:
+        return found.group(0) + "\n"
+    body = "".join(text.split())
+    try:
+        der = base64.b64decode(body, validate=True)
+    except ValueError:
+        return None
+    # DER certificates are an ASN.1 SEQUENCE with a long-form length
+    if der[:2] not in (b"\x30\x82", b"\x30\x81"):
+        return None
+    lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+    return f"-----BEGIN CERTIFICATE-----\n{lines}\n-----END CERTIFICATE-----\n"
+
+
+def parse_enrollment_response(body: bytes) -> Optional[str]:
+    """Signed client certificate (PEM) from a signClient/v2 text answer.
+
+    TAK Server 5.x and OpenTAKServer answer JSON ({"signedCert", "ca0"...}) or
+    XML (<enrollment><signedCert>...), depending on the Accept header. Returns
+    None for anything else, such as the PKCS#12 older servers send.
+    """
+    try:
+        text = body.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    signed = None
+    if text.startswith("{"):
+        try:
+            signed = json.loads(text).get("signedCert")
+        except ValueError:
+            return None
+    elif text.startswith("<"):
+        try:
+            signed = ET.fromstring(text).findtext(".//signedCert")
+        except ET.ParseError:
+            return None
+    elif "BEGIN CERTIFICATE" in text:
+        signed = text
+    return _cert_to_pem(signed) if isinstance(signed, str) else None
+
+
+def _enrollment_context(host: str, port: int, ca_pem: str,
+                        insecure: bool) -> ssl.SSLContext:
+    """TLS context for the enrollment API, which is sent the user's password.
+
+    The API may use a public certificate or one signed by the TAK CA, so both
+    are tried. An unverifiable server is refused unless `insecure` is set.
+    """
+    public = ssl.create_default_context()
+    private = ssl.create_default_context()
+    private.check_hostname = False  # TAK certs often use internal names
+    if ca_pem and os.path.exists(ca_pem):
+        private.load_verify_locations(cafile=ca_pem)
+    for ctx in (public, private):
+        try:
+            with socket.create_connection((host, port), timeout=10) as sock:
+                with ctx.wrap_socket(sock, server_hostname=host):
+                    return ctx
+        except ssl.SSLError:
+            continue
+    if not insecure:
+        raise RuntimeError(
+            "the server's certificate is not signed by a known CA or by the one "
+            "in the TAK directory, so your password was not sent. Check the CA "
+            "file, or use --insecure if you trust this network")
+    print("[TAK] WARNING: server certificate not verified (--insecure)")
+    private.verify_mode = ssl.CERT_NONE
+    return private
+
+
+def _csr_subject(base_url: str, username: str, headers: dict, ctx) -> str:
+    """openssl -subj for the CSR. Servers require the CN to be the username;
+    some also want the O / OU they publish in tls/config."""
+    import urllib.request
+
+    def quoted(value):
+        return value.replace("\\", "\\\\").replace("/", "\\/")
+
+    entries = []
+    try:
+        req = urllib.request.Request(f"{base_url}/Marti/api/tls/config",
+                                     headers=headers)
+        with urllib.request.urlopen(req, context=ctx, timeout=10) as response:
+            root = ET.fromstring(response.read())
+        for el in root.iter():
+            if el.tag.rsplit("}", 1)[-1] == "nameEntry" and el.get("name") in ("O", "OU"):
+                entries.append((el.get("name"), el.get("value") or ""))
+    except Exception:
+        pass  # optional: plenty of servers accept a CN-only request
+    return "".join(f"/{k}={quoted(v)}" for k, v in entries if v) + f"/CN={quoted(username)}"
 
 
 def enroll_client_cert(
@@ -115,13 +252,15 @@ def enroll_client_cert(
     password: str,
     cert_dir: str,
     uid: str,
+    insecure: bool = False,
 ) -> tuple:
-    """Enroll for a client certificate from TAK Server.
+    """Enroll for a client certificate from TAK Server or OpenTAKServer.
 
     Posts a CSR to the enrollment API with Basic auth.
     Returns (cert_pem_path, key_pem_path).
     """
-    import base64
+    import urllib.error
+    import urllib.parse
     import urllib.request
 
     cert_path = os.path.join(cert_dir, "client.pem")
@@ -132,82 +271,91 @@ def enroll_client_cert(
         return cert_path, key_path
 
     csr_path = os.path.join(cert_dir, "client.csr")
-
-    # Generate key pair + CSR
-    subprocess.run(
-        ["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
-         "-keyout", key_path, "-out", csr_path, "-subj", f"/CN={uid}"],
-        capture_output=True, check=True,
-    )
-    os.chmod(key_path, 0o600)
-
-    with open(csr_path) as f:
-        csr = f.read()
-
-    # POST CSR to enrollment endpoint
-    # Enrollment API uses the server's web cert (e.g., Let's Encrypt), not the TAK CA.
-    # Use default system trust store; fall back to unverified if cert is expired/invalid.
-    url = f"https://{host}:{port}/Marti/api/tls/signClient/v2?clientUID={uid}&version=3"
+    p12_tmp = os.path.join(cert_dir, "client.p12.tmp")
+    base_url = f"https://{host}:{port}"
     auth = base64.b64encode(f"{username}:{password}".encode()).decode()
+    headers = {"Authorization": f"Basic {auth}"}
 
-    ctx = ssl.create_default_context()
+    enrolled = False
     try:
-        _test_sock = socket.create_connection((host, port), timeout=5)
-        _test_ssl = ctx.wrap_socket(_test_sock, server_hostname=host)
-        _test_ssl.close()
-    except ssl.SSLError:
-        print("[TAK] Server cert verification failed (expired?), proceeding unverified")
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        ctx = _enrollment_context(host, port, ca_pem, insecure)
 
-    req = urllib.request.Request(url, data=csr.encode(), method="POST")
-    req.add_header("Authorization", f"Basic {auth}")
-    req.add_header("Content-Type", "application/pkcs10")
+        # Generate key pair + CSR
+        result = _run_openssl(
+            ["req", "-new", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", key_path, "-out", csr_path,
+             "-subj", _csr_subject(base_url, username, headers, ctx)])
+        if result.returncode != 0:
+            raise RuntimeError(f"could not create the key: {result.stderr.strip()}")
+        os.chmod(key_path, 0o600)
+        with open(csr_path) as f:
+            csr = f.read()
 
-    try:
-        response = urllib.request.urlopen(req, context=ctx)
-    except Exception as e:
-        # Clean up partial files on failure
-        for f in (key_path, csr_path):
-            if os.path.exists(f):
-                os.remove(f)
-        raise RuntimeError(f"Enrollment failed: {e}")
+        # POST CSR to enrollment endpoint
+        query = urllib.parse.urlencode({"clientUID": uid, "version": "3"})
+        req = urllib.request.Request(
+            f"{base_url}/Marti/api/tls/signClient/v2?{query}",
+            data=csr.encode(), method="POST",
+            headers=dict(headers, **{"Content-Type": "application/pkcs10",
+                                     "Accept": "application/json"}))
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=30) as response:
+                body = response.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise RuntimeError("wrong username or password")
+            detail = e.read().decode("utf-8", "replace").strip()[:200]
+            raise RuntimeError(f"HTTP {e.code} {detail}")
 
-    # Response is PKCS#12 with the signed cert
-    p12_tmp = os.path.join(cert_dir, "client.p12")
-    with open(p12_tmp, "wb") as f:
-        f.write(response.read())
-
-    # Extract cert from returned p12 (try empty password, then atakatak)
-    extracted = False
-    for pwd in ["", "atakatak"]:
-        for extra in [[], ["-legacy"]]:
-            result = subprocess.run(
-                ["openssl", "pkcs12", "-in", p12_tmp, "-out", cert_path,
-                 "-nokeys", "-passin", f"pass:{pwd}"] + extra,
-                capture_output=True, text=True,
-            )
-            if result.returncode == 0:
-                extracted = True
-                break
-        if extracted:
-            break
-
-    # Clean up temp files
-    for f in (csr_path, p12_tmp):
-        if os.path.exists(f):
-            os.remove(f)
-
-    if not extracted:
-        raise RuntimeError("Failed to extract client cert from enrollment response")
+        pem = parse_enrollment_response(body)
+        if pem:
+            with open(cert_path, "w") as f:
+                f.write(pem)
+            enrolled = True
+        else:
+            # Older servers return PKCS#12 (try empty password, then atakatak)
+            with open(p12_tmp, "wb") as f:
+                f.write(body)
+            for pwd, extra in [(p, e) for p in ("", "atakatak")
+                               for e in ([], ["-legacy"])]:
+                if _run_openssl(["pkcs12", "-in", p12_tmp, "-out", cert_path,
+                                 "-nokeys", "-passin", f"pass:{pwd}"]
+                                + extra).returncode == 0:
+                    enrolled = True
+                    break
+        if not enrolled:
+            raise RuntimeError("the server's answer held no client certificate")
+    except (RuntimeError, OSError) as e:
+        raise RuntimeError(f"Enrollment failed: {e}") from e
+    finally:
+        # A leftover key or half-written cert would look enrolled next time
+        leftovers = [csr_path, p12_tmp]
+        if not enrolled:
+            leftovers += [key_path, cert_path]
+        for path in leftovers:
+            if os.path.exists(path):
+                os.remove(path)
 
     print(f"[TAK] Client cert enrolled: {cert_path}")
     return cert_path, key_path
 
 
-def detection_to_cot(detection, callsign: str = "SDR") -> Optional[str]:
+# Characters XML 1.0 cannot carry, not even escaped
+_XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def xml_text(value) -> str:
+    """Escape text received over the air (ship, WiFi or BLE names, serials)
+    for CoT. One bare & makes the server drop the event."""
+    text = _XML_ILLEGAL.sub("", str(value))
+    return escape(text, {'"': "&quot;"})
+
+
+def detection_to_cot(detection, callsign: str = "SDR", tag: str = "") -> Optional[str]:
     """Convert a SignalDetection to CoT XML string.
 
+    `tag` goes in front of the marker's name ("[DEMO] ..."), and into its uid
+    so that a demo can't overwrite a real marker.
     Returns None if the detection has no GPS coordinates.
     """
     lat = detection.latitude
@@ -228,6 +376,8 @@ def detection_to_cot(detection, callsign: str = "SDR") -> Optional[str]:
         uid = f"sdr-{detection.signal_type}-{detection.channel}"
     else:
         uid = f"sdr-{detection.signal_type}-{freq_mhz:.3f}"
+    if tag:
+        uid = f"{tag}-{uid}"
 
     # Parse metadata for rich display
     meta = {}
@@ -239,11 +389,11 @@ def detection_to_cot(detection, callsign: str = "SDR") -> Optional[str]:
 
     # Contact callsign shown on ATAK map — use target name when available
     if detection.signal_type == "AIS":
-        name = meta.get("name", "").strip()
+        name = (meta.get("name") or "").strip()
         mmsi = meta.get("mmsi", detection.channel or "")
         contact = name if name else f"MMSI {mmsi}"
     elif detection.signal_type in ("adsb", "ADS-B"):
-        callsign = meta.get("callsign", "").strip()
+        callsign = (meta.get("callsign") or "").strip()
         contact = callsign if callsign else f"ICAO {detection.channel or freq_mhz:.3f}"
     elif detection.signal_type == "RemoteID":
         ua_type = meta.get("ua_type", "Drone")
@@ -260,6 +410,8 @@ def detection_to_cot(detection, callsign: str = "SDR") -> Optional[str]:
         if detection.channel:
             contact += f" {detection.channel}"
         contact += f" {freq_mhz:.3f}MHz"
+    if tag:
+        contact = f"{tag} {contact}"
 
     # Remarks with signal metadata
     remarks = f"SNR: {detection.snr_db:.1f} dB | Power: {detection.power_db:.1f} dBFS"
@@ -268,13 +420,13 @@ def detection_to_cot(detection, callsign: str = "SDR") -> Optional[str]:
             remarks += f" | {k}: {v}"
 
     return (
-        f'<event version="2.0" uid="{uid}" type="{cot_type}" '
+        f'<event version="2.0" uid="{xml_text(uid)}" type="{cot_type}" '
         f'time="{now.strftime(time_fmt)}" start="{now.strftime(time_fmt)}" '
         f'stale="{stale.strftime(time_fmt)}" how="m-g">'
         f'<point lat="{lat}" lon="{lon}" hae="0" ce="9999999" le="9999999"/>'
         f'<detail>'
-        f'<contact callsign="{contact}"/>'
-        f'<remarks>{remarks}</remarks>'
+        f'<contact callsign="{xml_text(contact)}"/>'
+        f'<remarks>{xml_text(remarks)}</remarks>'
         f'</detail>'
         f'</event>'
     )
@@ -322,17 +474,18 @@ def trail_to_cot(device_uid: str, positions: list,
     }
     color = color_map.get(signal_type, "ffffff00")  # yellow default
 
+    label = xml_text(f"Trail: {device_uid[:20]}")
     return (
-        f'<event version="2.0" uid="{uid}" type="u-d-f" '
+        f'<event version="2.0" uid="{xml_text(uid)}" type="u-d-f" '
         f'time="{now.strftime(time_fmt)}" start="{now.strftime(time_fmt)}" '
         f'stale="{stale.strftime(time_fmt)}" how="m-g">'
         f'<point lat="{avg_lat}" lon="{avg_lon}" hae="0" ce="9999999" le="9999999"/>'
         f'<detail>'
-        f'<contact callsign="Trail: {device_uid[:20]}"/>'
+        f'<contact callsign="{label}"/>'
         f'<shape><polyline closed="false">{links}</polyline></shape>'
         f'<strokeColor value="{color}"/>'
         f'<strokeWeight value="3"/>'
-        f'<remarks>Trail: {len(positions)} points, {signal_type}</remarks>'
+        f'<remarks>Trail: {len(positions)} points, {xml_text(signal_type)}</remarks>'
         f'</detail>'
         f'</event>'
     )
@@ -449,17 +602,92 @@ class TrailTracker:
         return [uid for uid, t in self._trails.items() if len(t) >= self.MIN_POSITIONS]
 
 
+def _cot_times(stale_s: int) -> str:
+    """time / start / stale attributes for an event created now."""
+    now = datetime.now(timezone.utc)
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    stamp = now.strftime(fmt)
+    stale = (now + timedelta(seconds=stale_s)).strftime(fmt)
+    return f'time="{stamp}" start="{stamp}" stale="{stale}"'
+
+
+def identity_cot(uid: str, callsign: str, position=(None, None)) -> str:
+    """Position report that introduces this sensor to the server.
+
+    Must be the first event on a connection: servers such as OpenTAKServer
+    take the first event with a <contact> as the client's identity, which
+    would otherwise be the first aircraft or drone we report.
+    """
+    lat, lon = position
+    if lat is None or lon is None:
+        lat = lon = 0.0
+    return (
+        f'<event version="2.0" uid="{xml_text(uid)}" type="a-f-G-E-S" '
+        f'{_cot_times(120)} how="m-g">'
+        f'<point lat="{lat}" lon="{lon}" hae="9999999.0" ce="9999999" le="9999999"/>'
+        f'<detail>'
+        f'<takv device="SDR sensor" platform="SDRTAK" os="Python" version="1"/>'
+        f'<contact callsign="{xml_text(callsign)}"/>'
+        f'<uid Droid="{xml_text(callsign)}"/>'
+        f'<__group name="Cyan" role="Team Member"/>'
+        f'</detail>'
+        f'</event>'
+    )
+
+
+def chat_cot(sender_uid: str, callsign: str, text: str,
+             position=(None, None)) -> str:
+    """GeoChat message to everyone ("All Chat Rooms")."""
+    lat, lon = position
+    if lat is None or lon is None:
+        lat = lon = 0.0
+    room = "All Chat Rooms"
+    msg_id = str(uuid4())
+    uid, name = xml_text(sender_uid), xml_text(callsign)
+    sent = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (
+        f'<event version="2.0" uid="GeoChat.{uid}.{room}.{msg_id}" type="b-t-f" '
+        f'{_cot_times(86400)} how="h-g-i-g-o">'
+        f'<point lat="{lat}" lon="{lon}" hae="9999999.0" ce="9999999" le="9999999"/>'
+        f'<detail>'
+        f'<__chat parent="RootContactGroup" groupOwner="false" messageId="{msg_id}" '
+        f'chatroom="{room}" id="{room}" senderCallsign="{name}">'
+        f'<chatgrp uid0="{uid}" uid1="{room}" id="{room}"/></__chat>'
+        f'<link uid="{uid}" type="a-f-G-E-S" relation="p-p"/>'
+        f'<remarks source="BAO.F.ATAK.{uid}" to="{room}" time="{sent}">'
+        f'{xml_text(text)}</remarks>'
+        f'</detail>'
+        f'</event>'
+    )
+
+
+def alert_cot(uid: str, text: str, lat: float, lon: float) -> str:
+    """Red spot marker where an alert happened. Gone after ten minutes."""
+    return (
+        f'<event version="2.0" uid="{xml_text(uid)}" type="b-m-p-s-m" '
+        f'{_cot_times(600)} how="m-g">'
+        f'<point lat="{lat}" lon="{lon}" hae="9999999.0" ce="9999999" le="9999999"/>'
+        f'<detail>'
+        f'<contact callsign="{xml_text(text)}"/>'
+        f'<color argb="-65536"/>'
+        f'<usericon iconsetpath="COT_MAPPING_SPOTMAP/b-m-p-s-m/-65536"/>'
+        f'<remarks>{xml_text(text)}</remarks>'
+        f'</detail>'
+        f'</event>'
+    )
+
+
 def delete_cot(uid: str) -> str:
     """Build a CoT delete event for the given UID."""
     now = datetime.now(timezone.utc)
     time_fmt = "%Y-%m-%dT%H:%M:%SZ"
     stale = now + timedelta(seconds=120)
     return (
-        f'<event version="2.0" uid="{uid}" type="t-x-d-d" '
+        f'<event version="2.0" uid="{xml_text(uid)}" type="t-x-d-d" '
         f'time="{now.strftime(time_fmt)}" start="{now.strftime(time_fmt)}" '
         f'stale="{stale.strftime(time_fmt)}" how="m-g">'
         f'<point lat="0" lon="0" hae="0" ce="9999999" le="9999999"/>'
-        f'<detail><link uid="{uid}" relation="none" type="none"/></detail>'
+        f'<detail><link uid="{xml_text(uid)}" relation="none" type="none"/></detail>'
         f'</event>'
     )
 
@@ -471,6 +699,8 @@ class TAKClient:
     """
 
     RECONNECT_INTERVAL = 10  # seconds between reconnect attempts
+    DRAIN_INTERVAL = 2       # seconds between reads of what the server sends
+    IDENTITY_INTERVAL = 60   # seconds between our own position reports
 
     def __init__(
         self,
@@ -487,6 +717,12 @@ class TAKClient:
         self.keyfile = keyfile
         self.cafile = cafile
         self.callsign = callsign
+        self.uid = f"sdr-{callsign}"
+        # Optional fn() -> (lat, lon), so the sensor shows up where it is
+        self.position_fn = None
+        # Put before every name sent, e.g. "[DEMO]"
+        self.tag = ""
+        self._keepalive = None
 
         self._sock = None
         self._ssl_sock = None
@@ -513,10 +749,79 @@ class TAKClient:
             self._connected = True
 
         print(f"[TAK] Connected to {self.host}:{self.port}")
+        self.send_identity()
+        if self._keepalive is None:
+            self._keepalive = threading.Thread(
+                target=self._keepalive_loop, daemon=True, name="tak-keepalive")
+            self._keepalive.start()
+
+    def position(self):
+        """This sensor's (lat, lon), or (None, None)."""
+        try:
+            return self.position_fn() if self.position_fn else (None, None)
+        except Exception:
+            return None, None
+
+    def send_identity(self) -> bool:
+        return self._send(identity_cot(self.uid, self.callsign, self.position()))
+
+    def send_chat(self, text: str) -> bool:
+        """Post a message to everyone's chat in ATAK / WinTAK."""
+        text = f"{self.tag} {text}".strip()
+        return self._send(chat_cot(self.uid, self.callsign, text, self.position()))
+
+    def send_alert(self, alert_id, text: str, lat=None, lon=None) -> bool:
+        """Chat message to everyone, plus a marker if the place is known."""
+        if not self.send_chat(f"\u26a0 {text}"):
+            return False
+        if lat is not None and lon is not None:
+            self._send(alert_cot(f"{self.uid}-alert-{alert_id}",
+                                 f"{self.tag} {text}".strip(), lat, lon))
+        return True
+
+    def _keepalive_loop(self):
+        """Report our position now and then, and read (and drop) what the
+        server sends: left unread it fills the socket and the server hangs up."""
+        last_identity = time.time()
+        while not self._closing:
+            time.sleep(self.DRAIN_INTERVAL)
+            self._drain()
+            if time.time() - last_identity >= self.IDENTITY_INTERVAL:
+                self.send_identity()
+                last_identity = time.time()
+
+    def _drain(self):
+        # Under the send lock: OpenSSL can't read and write one connection
+        # from two threads at once.
+        with self._lock:
+            if not self._connected:
+                return
+            try:
+                self._ssl_sock.settimeout(0)
+                while self._ssl_sock.recv(65536):
+                    pass
+                error = "closed by the server"
+            except (ssl.SSLWantReadError, BlockingIOError):
+                error = None
+            except OSError as e:
+                error = e
+            finally:
+                try:
+                    self._ssl_sock.settimeout(10)
+                except OSError:
+                    pass
+            if error is not None and not self._closing:
+                print(f"[TAK] Connection lost: {error}")
+                self._connection_lost()
+
+    def _connection_lost(self):
+        """Reconnect in the background. Caller holds self._lock."""
+        self._connected = False
+        threading.Thread(target=self._reconnect_loop, daemon=True).start()
 
     def send_detection(self, detection) -> bool:
         """Convert a SignalDetection to CoT and send it."""
-        cot = detection_to_cot(detection, self.callsign)
+        cot = detection_to_cot(detection, self.callsign, self.tag)
         if cot is None:
             return False
         return self._send(cot)
@@ -531,11 +836,7 @@ class TAKClient:
                 return True
             except (socket.error, ssl.SSLError, OSError) as e:
                 print(f"[TAK] Send failed: {e}")
-                self._connected = False
-                # Attempt reconnect in background
-                threading.Thread(
-                    target=self._reconnect_loop, daemon=True
-                ).start()
+                self._connection_lost()
                 return False
 
     def _reconnect_loop(self):
@@ -581,20 +882,20 @@ def _extract_p12_to_pem(p12_path: str, cert_out: str, key_out: str, password: st
         return True
 
     for extra in [[], ["-legacy"]]:
-        r1 = subprocess.run(
-            ["openssl", "pkcs12", "-in", p12_path, "-nokeys",
-             "-passin", f"pass:{password}", "-out", cert_out] + extra,
-            capture_output=True, text=True,
-        )
-        r2 = subprocess.run(
-            ["openssl", "pkcs12", "-in", p12_path, "-nocerts", "-nodes",
-             "-passin", f"pass:{password}", "-out", key_out] + extra,
-            capture_output=True, text=True,
-        )
+        r1 = _run_openssl(
+            ["pkcs12", "-in", p12_path, "-nokeys",
+             "-passin", f"pass:{password}", "-out", cert_out] + extra)
+        r2 = _run_openssl(
+            ["pkcs12", "-in", p12_path, "-nocerts", "-nodes",
+             "-passin", f"pass:{password}", "-out", key_out] + extra)
         if r1.returncode == 0 and r2.returncode == 0:
             os.chmod(key_out, 0o600)
             return True
 
+    # Empty files left by a failed run would pass for real ones next time
+    for path in (cert_out, key_out):
+        if os.path.exists(path):
+            os.remove(path)
     return False
 
 
@@ -622,18 +923,10 @@ def setup_tak(config_dir: str, callsign: str = "SDR") -> Optional[TAKClient]:
             return None
 
     # Find or extract CA cert
-    ca_pem = os.path.join(config_dir, "ca.pem")
-    ca_trusted = os.path.join(config_dir, "ca-trusted.pem")
-    ca_p12 = os.path.join(config_dir, "caCert.p12")
-
-    if not os.path.exists(ca_pem):
-        if os.path.exists(ca_trusted):
-            ca_pem = ca_trusted
-        elif os.path.exists(ca_p12):
-            extract_ca_pem(ca_p12, ca_password, ca_pem)
-        else:
-            print("[TAK] No CA cert found in", config_dir)
-            return None
+    ca_pem = find_ca_pem(config_dir, ca_password)
+    if not ca_pem:
+        print("[TAK] No CA cert found in", config_dir)
+        return None
 
     # Find or extract client cert + key
     cert_path = os.path.join(config_dir, "client.pem")
@@ -641,10 +934,8 @@ def setup_tak(config_dir: str, callsign: str = "SDR") -> Optional[TAKClient]:
 
     if not os.path.exists(cert_path) or not os.path.exists(key_path):
         # Try to extract from any .p12 that looks like a client cert
-        import glob
-        p12_files = glob.glob(os.path.join(config_dir, "*.p12"))
-        # Exclude caCert.p12
-        p12_files = [f for f in p12_files if "caCert" not in os.path.basename(f)]
+        p12_files = [f for f in glob.glob(os.path.join(config_dir, "*.p12"))
+                     if not _is_ca_bundle(f)]
         if p12_files:
             p12 = p12_files[0]
             print(f"[TAK] Extracting client cert from {os.path.basename(p12)}")
